@@ -1,0 +1,635 @@
+openapi: 3.0.3
+info:
+  title: Enrollment API
+  version: 1.0.0
+  description: |
+    API de una unidad académica ficticia para registrar estudiantes y cursos
+    y asignar cursos a estudiantes. Los datos viven en memoria y se pierden al detener la aplicación.
+
+    ## Errores
+    Todas las respuestas de error (4xx y 5xx) usan el mismo cuerpo `ApiError`:
+
+    | Situación                          | HTTP | `code` (ejemplos)                                                        |
+    |------------------------------------|------|--------------------------------------------------------------------------|
+    | Entrada inválida                   | 400  | `VALIDATION_ERROR`, `MALFORMED_REQUEST`                                  |
+    | Recurso inexistente                | 404  | `STUDENT_NOT_FOUND`, `COURSE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`            |
+    | Violación de regla de negocio      | 409  | `DUPLICATE_STUDENT_CARNE`, `DUPLICATE_COURSE_CODE`, `COURSE_ALREADY_ASSIGNED`, `COURSE_FULL` |
+    | Método / tipo de contenido         | 405 / 415 | `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`                      |
+    | Error inesperado                   | 500  | `INTERNAL_ERROR`                                                         |
+servers:
+  - url: http://localhost:8080
+    description: Ejecución local
+tags:
+  - name: Students
+    description: Registro de estudiantes
+  - name: Courses
+    description: Registro de cursos
+  - name: Enrollments
+    description: Asignación de cursos a estudiantes
+
+paths:
+  /api/students:
+    post:
+      tags: [Students]
+      operationId: registerStudent
+      summary: Registrar estudiante
+      description: |
+        Registra un estudiante.
+
+        **Regla de negocio:** el carné es único (sin distinguir mayúsculas ni espacios en los extremos).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterStudentRequest'
+            example:
+              carne: "2026-0001"
+              nombre: "Ana"
+              apellido: "López"
+              correo: "ana.lopez@universidad.edu"
+      responses:
+        '201':
+          description: Estudiante registrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterStudentResponse'
+              example:
+                id: 1
+                carne: "2026-0001"
+                nombre: "Ana"
+                apellido: "López"
+                correo: "ana.lopez@universidad.edu"
+        '400':
+          description: Entrada inválida (campos faltantes o con formato incorrecto, o JSON mal formado).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                validation:
+                  summary: Validación de campos
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "VALIDATION_ERROR"
+                    message: "La solicitud contiene datos inválidos."
+                    path: "/api/students"
+                    violations:
+                      - field: "carne"
+                        message: "es obligatorio"
+                      - field: "correo"
+                        message: "debe ser un correo electrónico válido"
+                malformed:
+                  summary: JSON mal formado
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "MALFORMED_REQUEST"
+                    message: "La solicitud es inválida o está mal formada."
+                    path: "/api/students"
+        '409':
+          description: Regla de negocio violada, el carné ya está registrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                timestamp: "2026-12-11T21:45:12.123Z"
+                status: 409
+                error: "Conflict"
+                code: "DUPLICATE_STUDENT_CARNE"
+                message: "Ya existe un estudiante con el carné '2026-0001'."
+                path: "/api/students"
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/courses:
+    post:
+      tags: [Courses]
+      operationId: registerCourse
+      summary: Registrar curso
+      description: |
+        Registra un curso.
+
+        **Reglas de negocio:** el código es único (sin distinguir mayúsculas ni espacios en los extremos)
+        y el cupo es mayor que cero.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterCourseRequest'
+            example:
+              codigo: "MAT101"
+              nombre: "Matemática I"
+              descripcion: "Álgebra y funciones"
+              cupo: 30
+      responses:
+        '201':
+          description: Curso registrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterCourseResponse'
+              example:
+                id: 1
+                codigo: "MAT101"
+                nombre: "Matemática I"
+                descripcion: "Álgebra y funciones"
+                cupo: 30
+        '400':
+          description: Entrada inválida (por ejemplo, cupo menor o igual a cero).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                validation:
+                  summary: Cupo no positivo
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "VALIDATION_ERROR"
+                    message: "La solicitud contiene datos inválidos."
+                    path: "/api/courses"
+                    violations:
+                      - field: "cupo"
+                        message: "debe ser mayor que cero"
+                malformed:
+                  summary: JSON mal formado o tipo de dato incorrecto
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "MALFORMED_REQUEST"
+                    message: "La solicitud es inválida o está mal formada."
+                    path: "/api/courses"
+        '409':
+          description: Regla de negocio violada, el código ya está registrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                timestamp: "2026-12-11T21:45:12.123Z"
+                status: 409
+                error: "Conflict"
+                code: "DUPLICATE_COURSE_CODE"
+                message: "Ya existe un curso con el código 'MAT101'."
+                path: "/api/courses"
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/students/{id}/courses:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Identificador del estudiante.
+        schema:
+          type: integer
+          format: int64
+          example: 1
+    post:
+      tags: [Enrollments]
+      operationId: assignCourse
+      summary: Asignar curso a un estudiante
+      description: |
+        Asigna un curso a un estudiante creando una asignación en estado `ACTIVA`.
+
+        **Reglas de negocio (se evalúan en este orden):**
+        1. El estudiante existe.
+        2. El curso existe.
+        3. El curso no está repetido: el estudiante no lo tiene ya asignado y activo.
+        4. Hay cupo: las asignaciones activas del curso son menos que su cupo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignCourseRequest'
+            example:
+              cursoId: 1
+      responses:
+        '201':
+          description: Curso asignado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignCourseResponse'
+              example:
+                id: 1
+                fecha: "2026-12-11T21:45:12.123Z"
+                estudianteId: 1
+                cursoId: 1
+                estado: "ACTIVA"
+        '400':
+          description: Entrada inválida (`cursoId` faltante o no positivo, JSON mal formado o `id` no numérico).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                validation:
+                  summary: Falta cursoId
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "VALIDATION_ERROR"
+                    message: "La solicitud contiene datos inválidos."
+                    path: "/api/students/1/courses"
+                    violations:
+                      - field: "cursoId"
+                        message: "es obligatorio"
+                invalidPathId:
+                  summary: Id de la ruta con formato inválido
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "MALFORMED_REQUEST"
+                    message: "El parámetro 'id' tiene un formato inválido."
+                    path: "/api/students/abc/courses"
+        '404':
+          description: El estudiante o el curso no existen.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                studentNotFound:
+                  summary: Estudiante inexistente
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 404
+                    error: "Not Found"
+                    code: "STUDENT_NOT_FOUND"
+                    message: "No existe un estudiante con id 99."
+                    path: "/api/students/99/courses"
+                courseNotFound:
+                  summary: Curso inexistente
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 404
+                    error: "Not Found"
+                    code: "COURSE_NOT_FOUND"
+                    message: "No existe un curso con id 99."
+                    path: "/api/students/1/courses"
+        '409':
+          description: Regla de negocio violada, el curso ya está asignado al estudiante o no hay cupo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                alreadyAssigned:
+                  summary: Curso repetido
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 409
+                    error: "Conflict"
+                    code: "COURSE_ALREADY_ASSIGNED"
+                    message: "El estudiante 1 ya tiene asignado el curso 1."
+                    path: "/api/students/1/courses"
+                courseFull:
+                  summary: Cupo agotado
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 409
+                    error: "Conflict"
+                    code: "COURSE_FULL"
+                    message: "El curso 'MAT101' no tiene cupo disponible."
+                    path: "/api/students/2/courses"
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Enrollments]
+      operationId: listStudentCourses
+      summary: Cursos del estudiante
+      description: |
+        Lista los cursos con asignación activa del estudiante, en orden de asignación.
+        Si el estudiante no tiene cursos devuelve una lista vacía.
+
+        **Regla de negocio:** el estudiante existe.
+      responses:
+        '200':
+          description: Cursos del estudiante (posiblemente vacío).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StudentCourse'
+              example:
+                - asignacionId: 1
+                  fecha: "2026-12-11T21:45:12.123Z"
+                  estado: "ACTIVA"
+                  curso:
+                    id: 1
+                    codigo: "MAT101"
+                    nombre: "Matemática I"
+                    descripcion: "Álgebra y funciones"
+                    cupo: 30
+        '400':
+          description: El id de la ruta no es numérico.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                timestamp: "2026-12-11T21:45:12.123Z"
+                status: 400
+                error: "Bad Request"
+                code: "MALFORMED_REQUEST"
+                message: "El parámetro 'id' tiene un formato inválido."
+                path: "/api/students/abc/courses"
+        '404':
+          description: El estudiante no existe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                timestamp: "2026-12-11T21:45:12.123Z"
+                status: 404
+                error: "Not Found"
+                code: "STUDENT_NOT_FOUND"
+                message: "No existe un estudiante con id 99."
+                path: "/api/students/99/courses"
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  responses:
+    UnsupportedMediaType:
+      description: El cuerpo no es `application/json`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            timestamp: "2026-12-11T21:45:12.123Z"
+            status: 415
+            error: "Unsupported Media Type"
+            code: "UNSUPPORTED_MEDIA_TYPE"
+            message: "Tipo de contenido no soportado. Use application/json."
+            path: "/api/students"
+    InternalError:
+      description: Error inesperado del servidor.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            timestamp: "2026-12-11T21:45:12.123Z"
+            status: 500
+            error: "Internal Server Error"
+            code: "INTERNAL_ERROR"
+            message: "Ocurrió un error interno. Intente nuevamente más tarde."
+            path: "/api/students"
+
+  schemas:
+    RegisterStudentRequest:
+      type: object
+      required: [carne, nombre, correo]
+      properties:
+        carne:
+          type: string
+          maxLength: 30
+          description: Carné institucional; único.
+          example: "2026-0001"
+        nombre:
+          type: string
+          maxLength: 100
+          example: "Ana"
+        apellido:
+          type: string
+          maxLength: 100
+          nullable: true
+          description: Opcional.
+          example: "López"
+        correo:
+          type: string
+          format: email
+          maxLength: 150
+          example: "ana.lopez@universidad.edu"
+    RegisterStudentResponse:
+      type: object
+      required: [id, carne, nombre, correo]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        carne:
+          type: string
+          example: "2026-0001"
+        nombre:
+          type: string
+          example: "Ana"
+        apellido:
+          type: string
+          nullable: true
+          example: "López"
+        correo:
+          type: string
+          format: email
+          example: "ana.lopez@universidad.edu"
+
+    RegisterCourseRequest:
+      type: object
+      required: [codigo, nombre, cupo]
+      properties:
+        codigo:
+          type: string
+          maxLength: 20
+          description: Código del curso; único.
+          example: "MAT101"
+        nombre:
+          type: string
+          maxLength: 150
+          example: "Matemática I"
+        descripcion:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: Opcional.
+          example: "Álgebra y funciones"
+        cupo:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Máximo de estudiantes con asignación activa; mayor que cero.
+          example: 30
+    RegisterCourseResponse:
+      type: object
+      required: [id, codigo, nombre, cupo]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        codigo:
+          type: string
+          example: "MAT101"
+        nombre:
+          type: string
+          example: "Matemática I"
+        descripcion:
+          type: string
+          nullable: true
+          example: "Álgebra y funciones"
+        cupo:
+          type: integer
+          format: int32
+          example: 30
+
+    AssignCourseRequest:
+      type: object
+      required: [cursoId]
+      properties:
+        cursoId:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Id del curso a asignar.
+          example: 1
+    AssignCourseResponse:
+      type: object
+      required: [id, fecha, estudianteId, cursoId, estado]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Id de la asignación.
+          example: 1
+        fecha:
+          type: string
+          format: date-time
+          description: Fecha y hora (UTC) de la asignación.
+          example: "2026-12-11T21:45:12.123Z"
+        estudianteId:
+          type: integer
+          format: int64
+          example: 1
+        cursoId:
+          type: integer
+          format: int64
+          example: 1
+        estado:
+          $ref: '#/components/schemas/EnrollmentStatus'
+
+    StudentCourse:
+      type: object
+      required: [asignacionId, fecha, estado, curso]
+      properties:
+        asignacionId:
+          type: integer
+          format: int64
+          example: 1
+        fecha:
+          type: string
+          format: date-time
+          example: "2026-12-11T21:45:12.123Z"
+        estado:
+          $ref: '#/components/schemas/EnrollmentStatus'
+        curso:
+          $ref: '#/components/schemas/CourseInfo'
+    CourseInfo:
+      type: object
+      required: [id, codigo, nombre, cupo]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        codigo:
+          type: string
+          example: "MAT101"
+        nombre:
+          type: string
+          example: "Matemática I"
+        descripcion:
+          type: string
+          nullable: true
+          example: "Álgebra y funciones"
+        cupo:
+          type: integer
+          format: int32
+          example: 30
+
+    EnrollmentStatus:
+      type: string
+      description: |
+        Estado de la asignación. Solo `ACTIVA` ocupa cupo y cuenta como curso repetido.
+        (La API actual solo crea asignaciones `ACTIVA`; `CANCELADA` queda modelado para evolución futura.)
+      enum: [ACTIVA, CANCELADA]
+
+    ApiError:
+      type: object
+      description: Cuerpo uniforme de cualquier respuesta de error.
+      required: [timestamp, status, error, code, message, path]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          description: Instante UTC del error.
+        status:
+          type: integer
+          description: Código de estado HTTP.
+        error:
+          type: string
+          description: Descripción estándar del estado HTTP.
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Mensaje legible para personas.
+        path:
+          type: string
+          description: Ruta de la solicitud.
+        violations:
+          type: array
+          description: Detalle por campo. Solo presente cuando `code` es `VALIDATION_ERROR`.
+          items:
+            $ref: '#/components/schemas/FieldViolation'
+    FieldViolation:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: Campo del cuerpo de la solicitud.
+          example: "cupo"
+        message:
+          type: string
+          description: Motivo por el que el valor es inválido.
+          example: "debe ser mayor que cero"
+    ErrorCode:
+      type: string
+      description: Código de error estable.
+      enum:
+        - VALIDATION_ERROR
+        - MALFORMED_REQUEST
+        - ENDPOINT_NOT_FOUND
+        - METHOD_NOT_ALLOWED
+        - UNSUPPORTED_MEDIA_TYPE
+        - INTERNAL_ERROR
+        - STUDENT_NOT_FOUND
+        - COURSE_NOT_FOUND
+        - DUPLICATE_STUDENT_CARNE
+        - DUPLICATE_COURSE_CODE
+        - COURSE_ALREADY_ASSIGNED
+        - COURSE_FULL

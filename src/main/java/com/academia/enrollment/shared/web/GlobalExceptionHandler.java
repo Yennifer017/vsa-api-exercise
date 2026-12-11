@@ -1,0 +1,150 @@
+package com.academia.enrollment.shared.web;
+
+import com.academia.enrollment.shared.error.BusinessRuleViolationException;
+import com.academia.enrollment.shared.error.ErrorCode;
+import com.academia.enrollment.shared.error.ResourceNotFoundException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.lang.Nullable;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+/**
+ * Traduce cualquier excepción a un {@link ApiError} uniforme:
+ * <ul>
+ *   <li>400 - entrada inválida (Bean Validation, JSON mal formado, parámetros con formato incorrecto)</li>
+ *   <li>404 - recurso inexistente</li>
+ *   <li>409 - violación de regla de negocio</li>
+ *   <li>otros errores del protocolo (405, 415, ...) y 500 con el mismo formato</li>
+ * </ul>
+ * Extiende {@link ResponseEntityExceptionHandler} para que también las excepciones internas
+ * de Spring MVC usen este formato.
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private final Clock clock;
+
+    public GlobalExceptionHandler(Clock clock) {
+        this.clock = clock;
+    }
+
+    // ---- Excepciones de los casos de uso -------------------------------------------------
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<Object> handleResourceNotFound(ResourceNotFoundException ex, WebRequest request) {
+        return build(HttpStatus.NOT_FOUND, ex.errorCode(), ex.getMessage(), request, List.of(), new HttpHeaders());
+    }
+
+    @ExceptionHandler(BusinessRuleViolationException.class)
+    public ResponseEntity<Object> handleBusinessRuleViolation(BusinessRuleViolationException ex, WebRequest request) {
+        return build(HttpStatus.CONFLICT, ex.errorCode(), ex.getMessage(), request, List.of(), new HttpHeaders());
+    }
+
+    // ---- Entrada inválida ----------------------------------------------------------------
+
+    @Override
+    protected ResponseEntity<Object> handleMethodArgumentNotValid(
+            MethodArgumentNotValidException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        List<FieldViolation> violations = ex.getBindingResult().getFieldErrors().stream()
+                .map(error -> new FieldViolation(
+                        error.getField(),
+                        Objects.toString(error.getDefaultMessage(), "valor inválido")))
+                .sorted(Comparator.comparing(FieldViolation::field).thenComparing(FieldViolation::message))
+                .toList();
+        return build(status, ErrorCode.VALIDATION_ERROR, "La solicitud contiene datos inválidos.",
+                request, violations, headers);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Object> handleTypeMismatch(MethodArgumentTypeMismatchException ex, WebRequest request) {
+        String message = "El parámetro '%s' tiene un formato inválido.".formatted(ex.getName());
+        return build(HttpStatus.BAD_REQUEST, ErrorCode.MALFORMED_REQUEST, message, request, List.of(), new HttpHeaders());
+    }
+
+    // ---- Resto de excepciones de Spring MVC (405, 415, JSON ilegible, ruta inexistente...) ----
+
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(
+            Exception ex, @Nullable Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
+        ErrorCode code = codeFor(statusCode);
+        return build(statusCode, code, defaultMessage(code), request, List.of(), headers);
+    }
+
+    // ---- Cualquier otra excepción ---------------------------------------------------------
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Object> handleUnexpected(Exception ex, WebRequest request) {
+        log.error("Error inesperado procesando la solicitud", ex);
+        return build(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL_ERROR,
+                defaultMessage(ErrorCode.INTERNAL_ERROR), request, List.of(), new HttpHeaders());
+    }
+
+    // ---- Utilidades -----------------------------------------------------------------------
+
+    private ResponseEntity<Object> build(
+            HttpStatusCode status,
+            ErrorCode code,
+            String message,
+            WebRequest request,
+            List<FieldViolation> violations,
+            HttpHeaders headers) {
+        ApiError body = new ApiError(
+                Instant.now(clock),
+                status.value(),
+                reasonPhrase(status),
+                code.name(),
+                message,
+                requestPath(request),
+                violations);
+        return ResponseEntity.status(status)
+                .headers(headers)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
+    }
+
+    private static ErrorCode codeFor(HttpStatusCode status) {
+        return switch (status.value()) {
+            case 404 -> ErrorCode.ENDPOINT_NOT_FOUND;
+            case 405 -> ErrorCode.METHOD_NOT_ALLOWED;
+            case 406, 415 -> ErrorCode.UNSUPPORTED_MEDIA_TYPE;
+            default -> status.is5xxServerError() ? ErrorCode.INTERNAL_ERROR : ErrorCode.MALFORMED_REQUEST;
+        };
+    }
+
+    private static String defaultMessage(ErrorCode code) {
+        return switch (code) {
+            case ENDPOINT_NOT_FOUND -> "El recurso solicitado no existe.";
+            case METHOD_NOT_ALLOWED -> "Método HTTP no permitido para este recurso.";
+            case UNSUPPORTED_MEDIA_TYPE -> "Tipo de contenido no soportado. Use application/json.";
+            case INTERNAL_ERROR -> "Ocurrió un error interno. Intente nuevamente más tarde.";
+            default -> "La solicitud es inválida o está mal formada.";
+        };
+    }
+
+    private static String reasonPhrase(HttpStatusCode status) {
+        HttpStatus resolved = HttpStatus.resolve(status.value());
+        return resolved != null ? resolved.getReasonPhrase() : "Error";
+    }
+
+    private static String requestPath(WebRequest request) {
+        String description = request.getDescription(false);
+        return description.startsWith("uri=") ? description.substring(4) : description;
+    }
+}

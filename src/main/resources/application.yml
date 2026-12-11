@@ -1,0 +1,12 @@
+spring:
+  application:
+    name: enrollment-api
+
+server:
+  port: 8080
+
+# Swagger UI se muestra sobre el contrato escrito a mano (docs/openapi.yaml -> /openapi.yaml).
+springdoc:
+  swagger-ui:
+    url: /openapi.yaml
+    path: /swagger-ui.html
