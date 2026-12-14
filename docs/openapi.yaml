@@ -4,16 +4,17 @@ info:
   version: 1.0.0
   description: |
     API de una unidad académica ficticia para registrar estudiantes y cursos
-    y asignar cursos a estudiantes. Los datos viven en memoria y se pierden al detener la aplicación.
+    y asignar cursos a estudiantes. Los datos se guardan en PostgreSQL; el esquema se versiona
+    con migraciones Flyway.
 
     ## Errores
     Todas las respuestas de error (4xx y 5xx) usan el mismo cuerpo `ApiError`:
 
     | Situación                          | HTTP | `code` (ejemplos)                                                        |
     |------------------------------------|------|--------------------------------------------------------------------------|
-    | Entrada inválida                   | 400  | `VALIDATION_ERROR`, `MALFORMED_REQUEST`                                  |
+    | Entrada inválida                   | 400  | `VALIDATION_ERROR`, `MALFORMED_REQUEST`, `INVALID_DATE_RANGE`            |
     | Recurso inexistente                | 404  | `STUDENT_NOT_FOUND`, `COURSE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`            |
-    | Violación de regla de negocio      | 409  | `DUPLICATE_STUDENT_CARNE`, `DUPLICATE_COURSE_CODE`, `COURSE_ALREADY_ASSIGNED`, `COURSE_FULL` |
+    | Violación de regla de negocio      | 409  | `DUPLICATE_STUDENT_CARNE`, `DUPLICATE_COURSE_CODE`, `COURSE_ALREADY_ASSIGNED`, `COURSE_FULL`, `DATA_INTEGRITY_VIOLATION` |
     | Método / tipo de contenido         | 405 / 415 | `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`                      |
     | Error inesperado                   | 500  | `INTERNAL_ERROR`                                                         |
 servers:
@@ -209,8 +210,13 @@ paths:
         **Reglas de negocio (se evalúan en este orden):**
         1. El estudiante existe.
         2. El curso existe.
-        3. El curso no está repetido: el estudiante no lo tiene ya asignado y activo.
-        4. Hay cupo: las asignaciones activas del curso son menos que su cupo.
+        3. El curso no está repetido: el estudiante no lo tiene ya asignado.
+        4. Hay cupo: el curso tiene al menos un lugar disponible.
+
+        **Transacción atómica:** se descuenta 1 lugar disponible del curso y se registra la
+        asignación con la fecha actual en una sola transacción. Si algo falla (sin cupo, curso
+        repetido, restricción de la base de datos) se hace rollback completo: no queda ningún
+        cambio parcial.
       requestBody:
         required: true
         content:
@@ -368,6 +374,102 @@ paths:
                 code: "STUDENT_NOT_FOUND"
                 message: "No existe un estudiante con id 99."
                 path: "/api/students/99/courses"
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/courses/{code}/students:
+    get:
+      tags: [Courses]
+      operationId: listCourseStudents
+      summary: Estudiantes de un curso por rango de fechas de asignación
+      description: |
+        Lista los estudiantes con asignación `ACTIVA` en el curso `{code}` cuya fecha de asignación
+        está dentro del rango `[from, to]`. Ambos días se incluyen completos y se interpretan en UTC
+        (`from 00:00:00Z` ≤ fecha < `to+1 00:00:00Z`). Orden: fecha de asignación ascendente.
+
+        La consulta es 100% parametrizada: `{code}`, `from` y `to` se envían como parámetros
+        vinculados, nunca se concatenan al SQL.
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: Código del curso (sin distinguir mayúsculas).
+          schema:
+            type: string
+            example: "MAT101"
+        - name: from
+          in: query
+          required: true
+          description: Primer día del rango, inclusive (ISO `yyyy-MM-dd`).
+          schema:
+            type: string
+            format: date
+            example: "2026-01-01"
+        - name: to
+          in: query
+          required: true
+          description: Último día del rango, inclusive (ISO `yyyy-MM-dd`).
+          schema:
+            type: string
+            format: date
+            example: "2026-12-31"
+      responses:
+        '200':
+          description: Estudiantes asignados en el rango (posiblemente vacío).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CourseStudent'
+              example:
+                - asignacionId: 1
+                  fecha: "2026-12-11T21:45:12.123Z"
+                  estado: "ACTIVA"
+                  estudiante:
+                    id: 1
+                    carne: "2026-0001"
+                    nombre: "Ana"
+                    apellido: "López"
+                    correo: "ana.lopez@universidad.edu"
+        '400':
+          description: Falta `from` o `to`, tienen un formato inválido, o `from` es posterior a `to`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              examples:
+                invalidRange:
+                  summary: Rango invertido
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "INVALID_DATE_RANGE"
+                    message: "La fecha 'from' (2026-02-01) no puede ser posterior a 'to' (2026-01-01)."
+                    path: "/api/courses/MAT101/students"
+                malformedDate:
+                  summary: Fecha con formato inválido
+                  value:
+                    timestamp: "2026-12-11T21:45:12.123Z"
+                    status: 400
+                    error: "Bad Request"
+                    code: "MALFORMED_REQUEST"
+                    message: "El parámetro 'from' tiene un formato inválido."
+                    path: "/api/courses/MAT101/students"
+        '404':
+          description: El curso no existe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                timestamp: "2026-12-11T21:45:12.123Z"
+                status: 404
+                error: "Not Found"
+                code: "COURSE_NOT_FOUND"
+                message: "No existe un curso con el código 'XYZ999'."
+                path: "/api/courses/XYZ999/students"
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -570,10 +672,49 @@ components:
           format: int32
           example: 30
 
+    CourseStudent:
+      type: object
+      required: [asignacionId, fecha, estado, estudiante]
+      properties:
+        asignacionId:
+          type: integer
+          format: int64
+          example: 1
+        fecha:
+          type: string
+          format: date-time
+          example: "2026-12-11T21:45:12.123Z"
+        estado:
+          $ref: '#/components/schemas/EnrollmentStatus'
+        estudiante:
+          $ref: '#/components/schemas/StudentInfo'
+    StudentInfo:
+      type: object
+      required: [id, carne, nombre, correo]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        carne:
+          type: string
+          example: "2026-0001"
+        nombre:
+          type: string
+          example: "Ana"
+        apellido:
+          type: string
+          nullable: true
+          example: "López"
+        correo:
+          type: string
+          example: "ana.lopez@universidad.edu"
+
     EnrollmentStatus:
       type: string
       description: |
-        Estado de la asignación. Solo `ACTIVA` ocupa cupo y cuenta como curso repetido.
+        Estado de la asignación. Solo `ACTIVA` ocupa cupo y aparece en los listados.
+        La restricción `UNIQUE (estudiante_id, curso_id)` aplica a cualquier estado.
         (La API actual solo crea asignaciones `ACTIVA`; `CANCELADA` queda modelado para evolución futura.)
       enum: [ACTIVA, CANCELADA]
 
@@ -623,6 +764,7 @@ components:
       enum:
         - VALIDATION_ERROR
         - MALFORMED_REQUEST
+        - INVALID_DATE_RANGE
         - ENDPOINT_NOT_FOUND
         - METHOD_NOT_ALLOWED
         - UNSUPPORTED_MEDIA_TYPE
@@ -633,3 +775,4 @@ components:
         - DUPLICATE_COURSE_CODE
         - COURSE_ALREADY_ASSIGNED
         - COURSE_FULL
+        - DATA_INTEGRITY_VIOLATION

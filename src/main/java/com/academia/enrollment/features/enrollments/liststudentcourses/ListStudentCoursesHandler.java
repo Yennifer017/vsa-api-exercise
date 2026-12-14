@@ -7,12 +7,14 @@ import com.academia.enrollment.shared.error.ErrorCode;
 import com.academia.enrollment.shared.error.ResourceNotFoundException;
 import java.util.List;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Caso de uso: listar los cursos activos de un estudiante.
  * Regla: el estudiante debe existir.
  */
 @Service
+@Transactional(readOnly = true)
 public class ListStudentCoursesHandler {
 
     private final StudentRepository students;

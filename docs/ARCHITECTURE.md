@@ -9,12 +9,13 @@ com.academia.enrollment
 ├── features/                              <- un paquete por slice
 │   ├── students/registerstudent/
 │   ├── courses/registercourse/
+│   ├── courses/listcoursestudents/        <- incluye su propia consulta JPQL (CourseStudentsReader)
 │   └── enrollments/
 │       ├── assigncourse/
 │       └── liststudentcourses/
 ├── shared/                                <- solo lo realmente compartido
 │   ├── domain/        Student, Course, Enrollment, EnrollmentStatus + puertos (interfaces de repositorio)
-│   ├── persistence/   Adaptadores en memoria de los puertos
+│   ├── persistence/   Entidades JPA + adaptadores Jpa*Repository que implementan los puertos
 │   ├── error/         ErrorCode y excepciones de aplicación (sin HTTP)
 │   ├── web/           ApiError, FieldViolation, GlobalExceptionHandler (traducción a HTTP)
 │   └── util/          TextNormalizer
@@ -75,7 +76,8 @@ shared/web (GlobalExceptionHandler) ──▶ shared/error
 - Un slice **no depende de otro slice**. Si dos slices necesitan lo mismo, ese elemento sube a `shared/`.
 - `shared/domain` no depende de Spring ni de HTTP.
 - `shared/error` (excepciones de aplicación) no depende de HTTP; `shared/web` las traduce a respuestas.
-- Los casos de uso dependen de **interfaces** (`StudentRepository`, ...), no de la persistencia concreta: cambiar la memoria por una base de datos solo implica nuevos adaptadores.
+- Los casos de uso dependen de **interfaces** (`StudentRepository`, ...), no de la persistencia concreta. El paso de memoria a PostgreSQL solo agregó adaptadores JPA en `shared/persistence`; los contratos de los slices no cambiaron.
+- Las entidades JPA (`*Entity`) no salen de `shared/persistence`: los adaptadores las convierten a los `record`s del dominio. La excepción deliberada es la consulta de lectura de un slice (`CourseStudentsReader`), que proyecta directamente a un `record` propio del slice.
 
 ## Manejo de errores
 
@@ -85,16 +87,22 @@ shared/web (GlobalExceptionHandler) ──▶ shared/error
 |---|---|---|
 | Bean Validation (`@Valid`) | 400 | `VALIDATION_ERROR` (+ `violations[]`) |
 | JSON ilegible, id de ruta no numérico | 400 | `MALFORMED_REQUEST` |
+| `InvalidRequestException` | 400 | `INVALID_DATE_RANGE` |
 | `ResourceNotFoundException` | 404 | `STUDENT_NOT_FOUND`, `COURSE_NOT_FOUND` |
 | `BusinessRuleViolationException` | 409 | `DUPLICATE_STUDENT_CARNE`, `DUPLICATE_COURSE_CODE`, `COURSE_ALREADY_ASSIGNED`, `COURSE_FULL` |
+| `DataIntegrityViolationException` no traducida por el caso de uso | 409 | `DATA_INTEGRITY_VIOLATION` |
 | Ruta inexistente / método / tipo de contenido | 404 / 405 / 415 | `ENDPOINT_NOT_FOUND` / `METHOD_NOT_ALLOWED` / `UNSUPPORTED_MEDIA_TYPE` |
 | Cualquier otra | 500 | `INTERNAL_ERROR` (sin filtrar detalles internos) |
 
-## Persistencia en memoria y concurrencia
+## Persistencia, transacciones y concurrencia
 
-Los repositorios usan `ConcurrentHashMap` y `AtomicLong` para generar ids. La verificación de unicidad (carné, código) y de cupo es un patrón *check-then-act*; para que sea atómico dentro de una instancia, los handlers que **escriben** son `synchronized`. Prueba realizada: 200 intentos simultáneos sobre un curso con cupo 5 producen exactamente 5 asignaciones.
-
-Con una base de datos real, esa garantía la darían restricciones `UNIQUE` y transacciones; los handlers no necesitarían `synchronized`.
+- **PostgreSQL + JPA (Hibernate).** El esquema lo crea **Flyway** (`db/migration`); Hibernate solo lo valida (`ddl-auto: validate`).
+- **Las reglas que dependen de los datos son restricciones de la base de datos**: `UNIQUE` de carné y de código (más índices sobre `LOWER(...)`), `UNIQUE (estudiante_id, curso_id)` y `CHECK (cupo_disponible >= 0)`. Los handlers conservan una verificación previa solo para responder con un error claro; si dos solicitudes compiten, la restricción decide y el handler traduce la violación al mismo `ErrorCode` (`ConstraintViolations`).
+- **Asignar curso es una transacción** (`@Transactional` en `AssignCourseHandler`):
+  1. `UPDATE course SET cupo_disponible = cupo_disponible - 1 WHERE id = :id AND cupo_disponible > 0`. Si no actualiza ninguna fila → `COURSE_FULL`. La sentencia bloquea la fila, así que dos transacciones no pueden tomar el mismo último lugar.
+  2. `INSERT` de la asignación con la fecha actual.
+  3. Cualquier excepción provoca **rollback** de ambos pasos.
+- Ya no hay `synchronized`: la atomicidad la dan la transacción y las restricciones, y funciona con varias instancias de la aplicación.
 
 ## Contrato OpenAPI
 
@@ -115,4 +123,6 @@ El contrato es **contract-first**: `docs/openapi.yaml` se escribe a mano, se pub
 |---|---|
 | `AssignCourseHandlerTest` | Caso de uso sin Spring: cada regla de negocio y el efecto de `CANCELADA` |
 | `RegistrationHandlersTest` | Unicidad de carné y código, normalización |
-| `EnrollmentApiIntegrationTest` | HTTP de punta a punta con `MockMvc`: códigos de estado, formato de error, flujo completo, `/openapi.yaml` |
+| `PostgresEnrollmentApiIntegrationTest` | Suite de integración contra PostgreSQL real (Testcontainers; se omite sin Docker) |
+| `H2EnrollmentApiIntegrationTest` | La misma suite contra H2 en modo PostgreSQL |
+| `AbstractEnrollmentApiIntegrationTest` | Pruebas compartidas: HTTP con `MockMvc`, rollback, concurrencia, restricciones, rango de fechas, inyección SQL |

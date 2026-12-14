@@ -2,6 +2,7 @@ package com.academia.enrollment.shared.web;
 
 import com.academia.enrollment.shared.error.BusinessRuleViolationException;
 import com.academia.enrollment.shared.error.ErrorCode;
+import com.academia.enrollment.shared.error.InvalidRequestException;
 import com.academia.enrollment.shared.error.ResourceNotFoundException;
 import java.time.Clock;
 import java.time.Instant;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -26,9 +28,10 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 /**
  * Traduce cualquier excepción a un {@link ApiError} uniforme:
  * <ul>
- *   <li>400 - entrada inválida (Bean Validation, JSON mal formado, parámetros con formato incorrecto)</li>
+ *   <li>400 - entrada inválida (Bean Validation, JSON mal formado, parámetros con formato incorrecto,
+ *       rango de fechas inválido)</li>
  *   <li>404 - recurso inexistente</li>
- *   <li>409 - violación de regla de negocio</li>
+ *   <li>409 - violación de regla de negocio o de una restricción de la base de datos</li>
  *   <li>otros errores del protocolo (405, 415, ...) y 500 con el mismo formato</li>
  * </ul>
  * Extiende {@link ResponseEntityExceptionHandler} para que también las excepciones internas
@@ -57,7 +60,25 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return build(HttpStatus.CONFLICT, ex.errorCode(), ex.getMessage(), request, List.of(), new HttpHeaders());
     }
 
+    /**
+     * Red de seguridad: una restricción de la base de datos que ningún caso de uso tradujo
+     * (los casos de uso traducen las conocidas a su propio {@link ErrorCode}). La transacción
+     * ya hizo rollback; no se exponen detalles internos del motor.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Object> handleDataIntegrityViolation(DataIntegrityViolationException ex, WebRequest request) {
+        log.warn("Violación de restricción de base de datos no traducida", ex);
+        return build(HttpStatus.CONFLICT, ErrorCode.DATA_INTEGRITY_VIOLATION,
+                "La operación viola una restricción de integridad de los datos.",
+                request, List.of(), new HttpHeaders());
+    }
+
     // ---- Entrada inválida ----------------------------------------------------------------
+
+    @ExceptionHandler(InvalidRequestException.class)
+    public ResponseEntity<Object> handleInvalidRequest(InvalidRequestException ex, WebRequest request) {
+        return build(HttpStatus.BAD_REQUEST, ex.errorCode(), ex.getMessage(), request, List.of(), new HttpHeaders());
+    }
 
     @Override
     protected ResponseEntity<Object> handleMethodArgumentNotValid(

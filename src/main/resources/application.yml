@@ -2,6 +2,32 @@ spring:
   application:
     name: enrollment-api
 
+  # Lee las mismas variables que docker-compose.yml desde el archivo .env (no versionado).
+  # Las variables de entorno del sistema tienen prioridad sobre el archivo.
+  config:
+    import: optional:file:.env[.properties]
+
+  # Credenciales solo mediante placeholders; ningún secreto real vive en el repositorio.
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:enrollment}
+    username: ${DB_USERNAME:enrollment}
+    password: ${DB_PASSWORD:}
+
+  jpa:
+    # El esquema lo define Flyway; Hibernate solo verifica que las entidades coincidan con él.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    # db/migration: esquema portable. db/vendor/{vendor}: ajustes propios de cada motor
+    # ({vendor} = postgresql en ejecución, h2 en las pruebas sin Docker).
+    locations: classpath:db/migration,classpath:db/vendor/{vendor}
+
 server:
   port: 8080
 

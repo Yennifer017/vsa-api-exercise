@@ -4,7 +4,8 @@ API REST de una unidad académica ficticia para **registrar estudiantes, registr
 
 - **Java 17+ · Spring Boot 3.5 · Maven Wrapper**
 - **Vertical Slice Architecture (VSA)** con endpoints en estilo **REPR** (Request-Endpoint-Response) y un **Command** como entrada de cada caso de uso.
-- **Datos en memoria** (sin base de datos): se pierden al detener la aplicación.
+- **PostgreSQL** (Docker Compose) con **JPA/Hibernate** y migraciones versionadas con **Flyway**.
+- Asignación de cursos **transaccional**: descontar cupo y registrar la asignación ocurren juntos o no ocurren.
 - Validación con **Jakarta Bean Validation**, errores **uniformes** y contrato **OpenAPI** con respuestas de éxito y de error.
 
 ## Requisitos
@@ -12,9 +13,34 @@ API REST de una unidad académica ficticia para **registrar estudiantes, registr
 | Herramienta | Versión |
 |---|---|
 | JDK | 17 o superior (verifique con `java -version`) |
+| Docker + Docker Compose | Para la base de datos PostgreSQL (y las pruebas con Testcontainers) |
 | Conexión a Internet | Solo la primera vez, para que el wrapper descargue Maven y las dependencias |
 
 **No necesita instalar Maven**: el proyecto incluye Maven Wrapper (`mvnw` / `mvnw.cmd`).
+
+## Base de datos (Docker Compose)
+
+Las credenciales viven en un archivo `.env` que **no se versiona** (está en `.gitignore`). Créelo desde la plantilla y cambie la contraseña:
+
+```bash
+cp .env.example .env        # Windows: copy .env.example .env
+docker compose up -d        # PostgreSQL 16 con volumen persistente "pgdata"
+docker compose ps           # espere a que el estado sea "healthy"
+```
+
+La aplicación lee el mismo `.env` (`spring.config.import: optional:file:.env[.properties]`); las variables de entorno del sistema tienen prioridad. Al arrancar, **Flyway** aplica las migraciones de `src/main/resources/db/migration/` y Hibernate solo valida el esquema (`ddl-auto: validate`).
+
+| Variable | Uso | Ejemplo |
+|---|---|---|
+| `DB_HOST` | Host de PostgreSQL | `localhost` |
+| `DB_PORT` | Puerto publicado en el equipo | `5433` |
+| `DB_NAME` | Base de datos | `enrollment` |
+| `DB_USERNAME` | Usuario | `enrollment` |
+| `DB_PASSWORD` | Contraseña | (la suya) |
+
+> **¿Por qué 5433 y no 5432?** Si en el equipo hay un PostgreSQL instalado de forma nativa (por ejemplo, el servicio `postgresql-x64-NN` en Windows), este ya ocupa el puerto 5432. Docker publica el mismo puerto sin error, pero las conexiones a `localhost:5432` llegan al PostgreSQL local, y la aplicación falla al arrancar (`password authentication failed for user "enrollment"` o `database "enrollment" does not exist`). Por eso la plantilla publica el contenedor en el 5433. Si su puerto 5432 está libre, puede usarlo cambiando `DB_PORT` en `.env`. Para ver qué proceso ocupa un puerto: `netstat -ano | findstr :5432` (Windows) o `lsof -i :5432` (Linux/macOS).
+
+Para borrar los datos y empezar de cero: `docker compose down -v`.
 
 ## Compilar y arrancar (un solo comando)
 
@@ -41,7 +67,7 @@ La API queda disponible en `http://localhost:8080`.
 Otros comandos útiles:
 
 ```bash
-./mvnw test                      # pruebas unitarias y de integración
+./mvnw test                      # pruebas unitarias y de integración (ver "Pruebas")
 ./mvnw package                   # genera target/enrollment-api-1.0.0.jar
 java -jar target/enrollment-api-1.0.0.jar
 ```
@@ -73,6 +99,9 @@ curl -s localhost:8080/api/students/1/courses
 # 6. Entrada inválida (cupo 0)  -> 400 VALIDATION_ERROR
 curl -s -X POST localhost:8080/api/courses -H 'Content-Type: application/json' \
   -d '{"codigo":"X1","nombre":"X","cupo":0}'
+
+# 7. Estudiantes del curso MAT101 asignados en un rango de fechas (inclusive, UTC)  -> 200
+curl -s 'localhost:8080/api/courses/MAT101/students?from=2026-01-01&to=2026-12-31'
 ```
 
 En Windows PowerShell use `curl.exe` (no el alias `curl`) o, más simple, Swagger UI.
@@ -83,6 +112,8 @@ En Windows PowerShell use `curl.exe` (no el alias `curl`) o, más simple, Swagge
 enrollment-api/
 ├── mvnw, mvnw.cmd, .mvn/            Maven Wrapper
 ├── pom.xml
+├── docker-compose.yml               PostgreSQL 16 + volumen persistente
+├── .env.example                     Plantilla de credenciales (.env no se versiona)
 ├── docs/
 │   ├── openapi.yaml                 Contrato OpenAPI (éxito y error)
 │   ├── ARCHITECTURE.md              VSA, REPR y reglas de dependencia
@@ -93,14 +124,18 @@ enrollment-api/
     ├── main/java/com/academia/enrollment/
     │   ├── EnrollmentApplication.java
     │   ├── config/                  Beans de configuración (Clock)
-    │   ├── shared/                  Núcleo compartido: dominio, puertos, persistencia en memoria, errores
+    │   ├── shared/                  Núcleo compartido: dominio, puertos, persistencia JPA, errores
     │   └── features/                Un paquete por slice (caso de uso)
     │       ├── students/registerstudent/
     │       ├── courses/registercourse/
+    │       ├── courses/listcoursestudents/ <- GET por rango de fechas (consulta propia del slice)
     │       └── enrollments/
-    │           ├── assigncourse/           <- slice REPR con Command
+    │           ├── assigncourse/           <- slice REPR con Command, transaccional
     │           └── liststudentcourses/
-    └── test/java/...                Pruebas unitarias (casos de uso) e integración (HTTP)
+    ├── main/resources/db/
+    │   ├── migration/V1__init_schema.sql   Tablas y restricciones (UNIQUE, CHECK, FK)
+    │   └── vendor/{postgresql,h2}/V2__...  Unicidad sin distinguir mayúsculas, por motor
+    └── test/java/...                Pruebas unitarias (casos de uso) e integración (HTTP + BD)
 ```
 
 Cada slice contiene todo lo suyo: `Request`, `Endpoint`, `Response`, `Command`/`Query` y `Handler` (caso de uso). Detalles en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -113,13 +148,16 @@ Cada slice contiene todo lo suyo: `Request`, `Endpoint`, `Response`, `Command`/`
 - [Decisiones, supuestos y campos agregados](docs/DECISIONS.md)
 - [Contrato OpenAPI](docs/openapi.yaml)
 
-## Estado de verificación
+## Pruebas
 
-Este proyecto se generó en un entorno **sin acceso a Maven Central**, por lo que no pudo compilarse con Spring Boot real ni arrancarse allí. Lo verificado:
+```bash
+./mvnw test
+```
 
-- El código fuente compila (también con `--release 17`) contra stubs mínimos de Spring/Jakarta.
-- La lógica de negocio de los casos de uso se ejecutó con un arnés (reglas, normalización y concurrencia del cupo).
-- El contrato `docs/openapi.yaml` valida contra la especificación OpenAPI 3.0.3.
-- El Maven Wrapper se probó descargando, extrayendo y ejecutando una distribución de Maven local.
+| Suite | Base de datos | Requiere |
+|---|---|---|
+| `AssignCourseHandlerTest`, `RegistrationHandlersTest` | Dobles en memoria (sin Spring) | Nada |
+| `PostgresEnrollmentApiIntegrationTest` | PostgreSQL 16 real con **Testcontainers** | Docker en ejecución; si no hay Docker la clase se **omite** |
+| `H2EnrollmentApiIntegrationTest` | H2 en modo PostgreSQL (perfil `h2`) | Nada |
 
-**No verificado en ese entorno**: el arranque real de Spring Boot y la ejecución de las pruebas (`./mvnw test`). Si al probarlo localmente algo falla, ejecute `./mvnw test` y revise el primer error.
+Las dos suites de integración ejecutan **las mismas pruebas** (`AbstractEnrollmentApiIntegrationTest`) y las mismas migraciones Flyway: flujo HTTP completo, rollback de la transacción de asignación, concurrencia sobre el último lugar, restricciones `UNIQUE`/`CHECK`, consulta por rango de fechas e intento de inyección SQL. La referencia es la de PostgreSQL; la de H2 permite verificar todo en equipos sin Docker.

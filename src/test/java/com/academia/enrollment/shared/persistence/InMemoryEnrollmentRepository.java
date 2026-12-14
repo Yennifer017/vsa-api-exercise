@@ -7,19 +7,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.stereotype.Repository;
+import org.springframework.dao.DataIntegrityViolationException;
 
 /**
- * Adaptador de persistencia en memoria. Los datos se pierden al detener la aplicación.
+ * Doble de prueba en memoria del puerto (sin Spring ni base de datos) para las pruebas unitarias
+ * de los casos de uso. Imita {@code uq_enrollment_student_course}: un mismo estudiante y curso
+ * solo pueden aparecer una vez, sin importar el estado.
  */
-@Repository
 public class InMemoryEnrollmentRepository implements EnrollmentRepository {
 
     private final AtomicLong sequence = new AtomicLong();
     private final Map<Long, Enrollment> store = new ConcurrentHashMap<>();
 
     @Override
-    public Enrollment save(Enrollment enrollment) {
+    public synchronized Enrollment save(Enrollment enrollment) {
+        boolean duplicate = store.values().stream()
+                .anyMatch(e -> !e.id().equals(enrollment.id())
+                        && e.estudianteId().equals(enrollment.estudianteId())
+                        && e.cursoId().equals(enrollment.cursoId()));
+        if (duplicate) {
+            throw new DataIntegrityViolationException("uq_enrollment_student_course");
+        }
         long id = enrollment.id() != null ? enrollment.id() : sequence.incrementAndGet();
         Enrollment saved = enrollment.withId(id);
         store.put(id, saved);
@@ -32,13 +40,6 @@ public class InMemoryEnrollmentRepository implements EnrollmentRepository {
                 .anyMatch(e -> e.isActive()
                         && e.estudianteId().equals(estudianteId)
                         && e.cursoId().equals(cursoId));
-    }
-
-    @Override
-    public long countActiveByCourse(Long cursoId) {
-        return store.values().stream()
-                .filter(e -> e.isActive() && e.cursoId().equals(cursoId))
-                .count();
     }
 
     @Override

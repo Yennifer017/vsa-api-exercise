@@ -127,14 +127,56 @@ class AssignCourseHandlerTest {
     }
 
     @Test
-    @DisplayName("una asignación CANCELADA no ocupa cupo ni cuenta como curso repetido")
-    void cancelledEnrollmentsDoNotCount() {
+    @DisplayName("una asignación exitosa descuenta un lugar disponible del curso")
+    void decrementsAvailableSeats() {
+        Student student = newStudent("A001");
+        Course course = newCourse("MAT101", 3);
+
+        handler.handle(new AssignCourseCommand(student.id(), course.id()));
+
+        assertThat(courses.findById(course.id()).orElseThrow().cupoDisponible()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("sin cupo no se crea la asignación ni cambia el cupo disponible")
+    void courseFullLeavesNoChanges() {
+        Student first = newStudent("A001");
+        Student second = newStudent("A002");
+        Course course = newCourse("MAT101", 1);
+        handler.handle(new AssignCourseCommand(first.id(), course.id()));
+
+        assertFailsWith(
+                () -> handler.handle(new AssignCourseCommand(second.id(), course.id())),
+                BusinessRuleViolationException.class,
+                ErrorCode.COURSE_FULL);
+
+        assertThat(enrollments.findActiveByStudent(second.id())).isEmpty();
+        assertThat(courses.findById(course.id()).orElseThrow().cupoDisponible()).isZero();
+    }
+
+    @Test
+    @DisplayName("una asignación CANCELADA no ocupa cupo: otro estudiante puede tomar el lugar")
+    void cancelledEnrollmentsDoNotTakeSeats() {
+        Student cancelled = newStudent("A001");
+        Student other = newStudent("A002");
+        Course course = newCourse("MAT101", 1);
+        enrollments.save(new Enrollment(null, NOW, cancelled.id(), course.id(), EnrollmentStatus.CANCELADA));
+
+        Enrollment result = handler.handle(new AssignCourseCommand(other.id(), course.id()));
+
+        assertThat(result.estado()).isEqualTo(EnrollmentStatus.ACTIVA);
+    }
+
+    @Test
+    @DisplayName("UNIQUE (estudiante, curso): con una asignación CANCELADA no se puede volver a asignar el curso")
+    void cancelledEnrollmentStillBlocksSameCourse() {
         Student student = newStudent("A001");
         Course course = newCourse("MAT101", 1);
         enrollments.save(new Enrollment(null, NOW, student.id(), course.id(), EnrollmentStatus.CANCELADA));
 
-        Enrollment result = handler.handle(new AssignCourseCommand(student.id(), course.id()));
-
-        assertThat(result.estado()).isEqualTo(EnrollmentStatus.ACTIVA);
+        assertFailsWith(
+                () -> handler.handle(new AssignCourseCommand(student.id(), course.id())),
+                BusinessRuleViolationException.class,
+                ErrorCode.COURSE_ALREADY_ASSIGNED);
     }
 }

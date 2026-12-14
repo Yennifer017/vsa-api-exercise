@@ -8,13 +8,15 @@ import java.util.List;
  */
 public interface EnrollmentRepository {
 
-    /** Guarda la asignación; si no tiene id, le asigna uno nuevo. */
+    /**
+     * Guarda la asignación; si no tiene id, le asigna uno nuevo.
+     *
+     * @throws org.springframework.dao.DataIntegrityViolationException si viola una restricción
+     *         (por ejemplo, el mismo estudiante y curso ya existen)
+     */
     Enrollment save(Enrollment enrollment);
 
     boolean existsActiveByStudentAndCourse(Long estudianteId, Long cursoId);
 
-    long countActiveByCourse(Long cursoId);
-
-    /** Asignaciones activas del estudiante, en orden de creación. */
     List<Enrollment> findActiveByStudent(Long estudianteId);
 }

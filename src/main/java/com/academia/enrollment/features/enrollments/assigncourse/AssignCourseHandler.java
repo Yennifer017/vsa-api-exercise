@@ -10,9 +10,12 @@ import com.academia.enrollment.shared.domain.StudentRepository;
 import com.academia.enrollment.shared.error.BusinessRuleViolationException;
 import com.academia.enrollment.shared.error.ErrorCode;
 import com.academia.enrollment.shared.error.ResourceNotFoundException;
+import com.academia.enrollment.shared.persistence.ConstraintViolations;
 import java.time.Clock;
 import java.time.Instant;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Caso de uso: asignar un curso a un estudiante.
@@ -21,10 +24,21 @@ import org.springframework.stereotype.Service;
  * <ol>
  *   <li>El estudiante existe.</li>
  *   <li>El curso existe.</li>
- *   <li>El curso no está repetido (el estudiante no lo tiene asignado y activo).</li>
- *   <li>Hay cupo disponible (asignaciones activas del curso &lt; cupo).</li>
+ *   <li>El curso no está repetido (el estudiante no lo tiene asignado).</li>
+ *   <li>Hay cupo disponible (se descuenta un lugar de {@code cupo_disponible}).</li>
  * </ol>
- * No depende de tipos HTTP: recibe un {@link AssignCourseCommand} y lanza excepciones de aplicación.
+ *
+ * <p><b>Transacción atómica:</b> descontar el lugar y registrar la asignación ocurren en una sola
+ * transacción. Si cualquier paso falla (sin cupo, curso repetido, restricción de la base de datos
+ * o error inesperado) se lanza una excepción no verificada y la transacción hace <i>rollback</i>
+ * completo: no queda ni el lugar descontado ni la asignación.
+ *
+ * <p><b>Concurrencia:</b> el descuento es un {@code UPDATE ... WHERE cupo_disponible > 0} que bloquea
+ * la fila del curso, así que dos solicitudes simultáneas no pueden tomar el mismo último lugar; además
+ * {@code CHECK (cupo_disponible >= 0)} impide valores negativos y
+ * {@code UNIQUE (estudiante_id, curso_id)} impide asignaciones repetidas aunque lleguen a la vez.
+ *
+ * <p>No depende de tipos HTTP: recibe un {@link AssignCourseCommand} y lanza excepciones de aplicación.
  */
 @Service
 public class AssignCourseHandler {
@@ -45,12 +59,8 @@ public class AssignCourseHandler {
         this.clock = clock;
     }
 
-    /**
-     * Sincronizado para que la verificación de cupo y el guardado sean atómicos con el
-     * almacenamiento en memoria (evita sobrepasar el cupo bajo concurrencia). Con una base
-     * de datos real se resolvería con una transacción y bloqueo/restricciones.
-     */
-    public synchronized Enrollment handle(AssignCourseCommand command) {
+    @Transactional(rollbackFor = Exception.class)
+    public Enrollment handle(AssignCourseCommand command) {
         Student student = students.findById(command.estudianteId())
                 .orElseThrow(() -> new ResourceNotFoundException(
                         ErrorCode.STUDENT_NOT_FOUND,
@@ -62,22 +72,42 @@ public class AssignCourseHandler {
                         "No existe un curso con id %d.".formatted(command.cursoId())));
 
         if (enrollments.existsActiveByStudentAndCourse(student.id(), course.id())) {
-            throw new BusinessRuleViolationException(
-                    ErrorCode.COURSE_ALREADY_ASSIGNED,
-                    "El estudiante %d ya tiene asignado el curso %d.".formatted(student.id(), course.id()));
+            throw alreadyAssigned(student, course);
         }
 
-        if (enrollments.countActiveByCourse(course.id()) >= course.cupo()) {
-            throw new BusinessRuleViolationException(
-                    ErrorCode.COURSE_FULL,
-                    "El curso '%s' no tiene cupo disponible.".formatted(course.codigo()));
+        // 1) Descontar un lugar (atómico y condicionado a que quede cupo).
+        if (!courses.decrementAvailableSeats(course.id())) {
+            throw courseFull(course);
         }
 
-        return enrollments.save(new Enrollment(
-                null,
-                Instant.now(clock),
-                student.id(),
-                course.id(),
-                EnrollmentStatus.ACTIVA));
+        // 2) Registrar la asignación con la fecha actual. Si falla, el rollback devuelve el lugar.
+        try {
+            return enrollments.save(new Enrollment(
+                    null,
+                    Instant.now(clock),
+                    student.id(),
+                    course.id(),
+                    EnrollmentStatus.ACTIVA));
+        } catch (DataIntegrityViolationException ex) {
+            if (ConstraintViolations.isViolationOf(ex, "uq_enrollment_student_course")) {
+                throw alreadyAssigned(student, course);
+            }
+            if (ConstraintViolations.isViolationOf(ex, "ck_course_cupo_disponible")) {
+                throw courseFull(course);
+            }
+            throw ex;
+        }
+    }
+
+    private static BusinessRuleViolationException alreadyAssigned(Student student, Course course) {
+        return new BusinessRuleViolationException(
+                ErrorCode.COURSE_ALREADY_ASSIGNED,
+                "El estudiante %d ya tiene asignado el curso %d.".formatted(student.id(), course.id()));
+    }
+
+    private static BusinessRuleViolationException courseFull(Course course) {
+        return new BusinessRuleViolationException(
+                ErrorCode.COURSE_FULL,
+                "El curso '%s' no tiene cupo disponible.".formatted(course.codigo()));
     }
 }
