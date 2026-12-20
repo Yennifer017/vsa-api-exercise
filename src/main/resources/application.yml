@@ -31,6 +31,18 @@ spring:
 server:
   port: 8080
 
+# Seguridad: los secretos vienen del entorno y no tienen valor por defecto utilizable.
+# Si falta JWT_SECRET o una contraseña, la aplicación no arranca (ver SecurityProperties).
+app:
+  security:
+    jwt:
+      secret: ${JWT_SECRET:}
+      issuer: ${JWT_ISSUER:enrollment-api}
+      expiration-seconds: ${JWT_EXPIRATION_SECONDS:1800}
+    users:
+      admin-password: ${APP_ADMIN_PASSWORD:}
+      user-password: ${APP_USER_PASSWORD:}
+
 # Swagger UI se muestra sobre el contrato escrito a mano (docs/openapi.yaml -> /openapi.yaml).
 springdoc:
   swagger-ui:

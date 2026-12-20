@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -41,10 +42,13 @@ import org.springframework.test.web.servlet.MockMvc;
  *   <li>{@link PostgresEnrollmentApiIntegrationTest}: PostgreSQL en un contenedor (Testcontainers).</li>
  *   <li>{@link H2EnrollmentApiIntegrationTest}: H2 en modo PostgreSQL, para equipos sin Docker.</li>
  * </ul>
+ * Todas las solicitudes llevan un token de ADMIN ({@link AdminTokenMockMvcConfig}); el control de acceso
+ * se prueba en {@link SecurityIntegrationTest}.
  * Cada prueba usa carnés y códigos propios porque la base de datos se comparte entre pruebas.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@Import(AdminTokenMockMvcConfig.class)
 abstract class AbstractEnrollmentApiIntegrationTest {
 
     @Autowired

@@ -1,0 +1,82 @@
+# Fase 4: acceso válido, 401 y 403 (formato del cliente HTTP de IntelliJ IDEA).
+#
+# Antes de ejecutar:
+#  1. Arranque la API (README, sección "Seguridad (Fase 4)").
+#  2. Cree http-client.private.env.json junto a este archivo (está en .gitignore), con las mismas
+#     contraseñas de su .env:
+#     { "local": { "host": "http://localhost:8080", "adminPassword": "...", "userPassword": "..." } }
+#  3. Elija el entorno "local" y ejecute las solicitudes en orden.
+
+### Login como admin (tiene courses:write)
+POST {{host}}/api/auth/login
+Content-Type: application/json
+
+{ "usuario": "admin", "contrasena": "{{adminPassword}}" }
+
+> {%
+    client.test("login admin: 200", () => client.assert(response.status === 200));
+    client.global.set("adminToken", response.body.token);
+%}
+
+### Login como asistente (no tiene courses:write)
+POST {{host}}/api/auth/login
+Content-Type: application/json
+
+{ "usuario": "asistente", "contrasena": "{{userPassword}}" }
+
+> {%
+    client.test("login asistente: 200", () => client.assert(response.status === 200));
+    client.global.set("userToken", response.body.token);
+%}
+
+### Escenario 1 - Acceso válido: crear curso con token de admin -> 201
+POST {{host}}/api/courses
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{ "codigo": "C-{{$timestamp}}", "nombre": "Curso de prueba", "cupo": 30 }
+
+> {%
+    client.test("acceso válido: 201", () => client.assert(response.status === 201));
+    client.global.set("courseCode", response.body.codigo);
+%}
+
+### Escenario 1b - Acceso válido: consultar los estudiantes del curso -> 200
+GET {{host}}/api/courses/{{courseCode}}/students?from=2026-01-01&to=2026-12-31
+Authorization: Bearer {{adminToken}}
+
+> {%
+    client.test("consulta válida: 200", () => client.assert(response.status === 200));
+%}
+
+### Escenario 2 - Sin token -> 401 UNAUTHORIZED
+POST {{host}}/api/courses
+Content-Type: application/json
+
+{ "codigo": "X1", "nombre": "Sin token", "cupo": 30 }
+
+> {%
+    client.test("sin token: 401", () => client.assert(response.status === 401 && response.body.code === "UNAUTHORIZED"));
+%}
+
+### Escenario 2b - Token inválido -> 401 TOKEN_INVALID
+POST {{host}}/api/courses
+Authorization: Bearer token.no.valido
+Content-Type: application/json
+
+{ "codigo": "X2", "nombre": "Token inválido", "cupo": 30 }
+
+> {%
+    client.test("token inválido: 401", () => client.assert(response.status === 401 && response.body.code === "TOKEN_INVALID"));
+%}
+
+### Escenario 3 - Token válido sin courses:write -> 403 FORBIDDEN
+POST {{host}}/api/courses
+Authorization: Bearer {{userToken}}
+Content-Type: application/json
+
+{ "codigo": "X3", "nombre": "Sin permiso", "cupo": 30 }
+
+> {%
+    client.test("sin permiso: 403", () => client.assert(response.status === 403 && response.body.code === "FORBIDDEN"));
+%}

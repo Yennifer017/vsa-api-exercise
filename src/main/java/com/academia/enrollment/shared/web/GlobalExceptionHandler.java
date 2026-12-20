@@ -2,6 +2,7 @@ package com.academia.enrollment.shared.web;
 
 import com.academia.enrollment.shared.error.BusinessRuleViolationException;
 import com.academia.enrollment.shared.error.ErrorCode;
+import com.academia.enrollment.shared.error.InvalidCredentialsException;
 import com.academia.enrollment.shared.error.InvalidRequestException;
 import com.academia.enrollment.shared.error.ResourceNotFoundException;
 import java.time.Clock;
@@ -18,6 +19,10 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.lang.Nullable;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -30,12 +35,15 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  * <ul>
  *   <li>400 - entrada inválida (Bean Validation, JSON mal formado, parámetros con formato incorrecto,
  *       rango de fechas inválido)</li>
+ *   <li>401 - sin token, token rechazado o credenciales incorrectas</li>
+ *   <li>403 - token válido sin el permiso necesario</li>
  *   <li>404 - recurso inexistente</li>
  *   <li>409 - violación de regla de negocio o de una restricción de la base de datos</li>
  *   <li>otros errores del protocolo (405, 415, ...) y 500 con el mismo formato</li>
  * </ul>
  * Extiende {@link ResponseEntityExceptionHandler} para que también las excepciones internas
- * de Spring MVC usen este formato.
+ * de Spring MVC usen este formato. Los filtros de seguridad, que actúan antes de Spring MVC, delegan
+ * aquí sus errores 401 y 403.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
@@ -73,11 +81,41 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 request, List.of(), new HttpHeaders());
     }
 
+    // ---- Autenticación y autorización ------------------------------------------------------
+
+    @ExceptionHandler(InvalidCredentialsException.class)
+    public ResponseEntity<Object> handleInvalidCredentials(InvalidCredentialsException ex, WebRequest request) {
+        return unauthorized(ex.errorCode(), ex.getMessage(), request);
+    }
+
+    /** No se informa el motivo del rechazo del token (firma, expiración, emisor). */
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<Object> handleAuthentication(AuthenticationException ex, WebRequest request) {
+        if (ex instanceof InvalidBearerTokenException) {
+            return unauthorized(ErrorCode.TOKEN_INVALID, "El token no es válido o ha expirado.", request);
+        }
+        return unauthorized(ErrorCode.UNAUTHORIZED, "Se requiere autenticación con un token Bearer.", request);
+    }
+
+    /** Sin este método, {@link #handleUnexpected} convertiría un acceso denegado dentro de MVC en 500. */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Object> handleAccessDenied(AccessDeniedException ex, WebRequest request) {
+        return build(HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN,
+                "No tiene permiso para realizar esta operación.", request, List.of(), new HttpHeaders());
+    }
+
     // ---- Entrada inválida ----------------------------------------------------------------
 
     @ExceptionHandler(InvalidRequestException.class)
     public ResponseEntity<Object> handleInvalidRequest(InvalidRequestException ex, WebRequest request) {
         return build(HttpStatus.BAD_REQUEST, ex.errorCode(), ex.getMessage(), request, List.of(), new HttpHeaders());
+    }
+
+    /** URL que el firewall de Spring Security considera ambigua o peligrosa. */
+    @ExceptionHandler(RequestRejectedException.class)
+    public ResponseEntity<Object> handleRequestRejected(RequestRejectedException ex, WebRequest request) {
+        return build(HttpStatus.BAD_REQUEST, ErrorCode.MALFORMED_REQUEST,
+                defaultMessage(ErrorCode.MALFORMED_REQUEST), request, List.of(), new HttpHeaders());
     }
 
     @Override
@@ -119,6 +157,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     // ---- Utilidades -----------------------------------------------------------------------
 
+    private ResponseEntity<Object> unauthorized(ErrorCode code, String message, WebRequest request) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+        return build(HttpStatus.UNAUTHORIZED, code, message, request, List.of(), headers);
+    }
+
     private ResponseEntity<Object> build(
             HttpStatusCode status,
             ErrorCode code,
@@ -126,7 +170,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             WebRequest request,
             List<FieldViolation> violations,
             HttpHeaders headers) {
-        ApiError body = new ApiError(
+        ApiError body = ApiError.of(
                 Instant.now(clock),
                 status.value(),
                 reasonPhrase(status),

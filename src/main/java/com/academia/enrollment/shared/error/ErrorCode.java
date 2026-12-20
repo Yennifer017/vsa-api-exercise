@@ -14,6 +14,12 @@ public enum ErrorCode {
     UNSUPPORTED_MEDIA_TYPE,
     INTERNAL_ERROR,
 
+    // Autenticación y autorización
+    UNAUTHORIZED,
+    TOKEN_INVALID,
+    INVALID_CREDENTIALS,
+    FORBIDDEN,
+
     // Recursos inexistentes
     STUDENT_NOT_FOUND,
     COURSE_NOT_FOUND,

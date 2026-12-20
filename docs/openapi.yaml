@@ -7,12 +7,27 @@ info:
     y asignar cursos a estudiantes. Los datos se guardan en PostgreSQL; el esquema se versiona
     con migraciones Flyway.
 
+    ## Seguridad
+    Todas las operaciones, salvo `POST /api/auth/login`, exigen un JWT en `Authorization: Bearer <token>`
+    y un permiso concreto:
+
+    | Operación                           | Permiso             |
+    |-------------------------------------|---------------------|
+    | `POST /api/students`                | `students:write`    |
+    | `POST /api/courses`                 | `courses:write`     |
+    | `GET /api/courses/{code}/students`  | `courses:read`      |
+    | `POST /api/students/{id}/courses`   | `enrollments:write` |
+    | `GET /api/students/{id}/courses`    | `enrollments:read`  |
+
     ## Errores
-    Todas las respuestas de error (4xx y 5xx) usan el mismo cuerpo `ApiError`:
+    Todas las respuestas de error (4xx y 5xx) usan el mismo cuerpo `ApiError`, con los miembros de
+    Problem Details (RFC 9457) y extensiones propias:
 
     | Situación                          | HTTP | `code` (ejemplos)                                                        |
     |------------------------------------|------|--------------------------------------------------------------------------|
     | Entrada inválida                   | 400  | `VALIDATION_ERROR`, `MALFORMED_REQUEST`, `INVALID_DATE_RANGE`            |
+    | Sin autenticación válida           | 401  | `UNAUTHORIZED`, `TOKEN_INVALID`, `INVALID_CREDENTIALS`                   |
+    | Falta el permiso                   | 403  | `FORBIDDEN`                                                              |
     | Recurso inexistente                | 404  | `STUDENT_NOT_FOUND`, `COURSE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`            |
     | Violación de regla de negocio      | 409  | `DUPLICATE_STUDENT_CARNE`, `DUPLICATE_COURSE_CODE`, `COURSE_ALREADY_ASSIGNED`, `COURSE_FULL`, `DATA_INTEGRITY_VIOLATION` |
     | Método / tipo de contenido         | 405 / 415 | `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`                      |
@@ -20,7 +35,11 @@ info:
 servers:
   - url: http://localhost:8080
     description: Ejecución local
+security:
+  - bearerAuth: []
 tags:
+  - name: Auth
+    description: Inicio de sesión
   - name: Students
     description: Registro de estudiantes
   - name: Courses
@@ -29,12 +48,89 @@ tags:
     description: Asignación de cursos a estudiantes
 
 paths:
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Iniciar sesión
+      description: |
+        Comprueba usuario y contraseña y devuelve un JWT firmado con HS256. Es la única operación pública.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              usuario: "admin"
+              contrasena: "su-contrasena"
+      responses:
+        '200':
+          description: Credenciales correctas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                token: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.firma"
+                tipo: "Bearer"
+                expiraEnSegundos: 1800
+        '400':
+          description: Faltan campos o el JSON está mal formado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                type: "about:blank"
+                title: "Bad Request"
+                status: 400
+                detail: "La solicitud contiene datos inválidos."
+                instance: "/api/auth/login"
+                timestamp: "2026-12-11T21:45:12.123Z"
+                error: "Bad Request"
+                code: "VALIDATION_ERROR"
+                message: "La solicitud contiene datos inválidos."
+                path: "/api/auth/login"
+                violations:
+                  - field: "contrasena"
+                    message: "es obligatorio"
+        '401':
+          description: |
+            Usuario o contraseña incorrectos; no se indica cuál de los dos falló. También se responde 401
+            (`TOKEN_INVALID`) si la solicitud incluye un encabezado `Authorization` con un token inválido.
+          headers:
+            WWW-Authenticate:
+              $ref: '#/components/headers/WwwAuthenticate'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                type: "about:blank"
+                title: "Unauthorized"
+                status: 401
+                detail: "Usuario o contraseña incorrectos."
+                instance: "/api/auth/login"
+                timestamp: "2026-12-11T21:45:12.123Z"
+                error: "Unauthorized"
+                code: "INVALID_CREDENTIALS"
+                message: "Usuario o contraseña incorrectos."
+                path: "/api/auth/login"
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/students:
     post:
       tags: [Students]
       operationId: registerStudent
       summary: Registrar estudiante
       description: |
+        **Permiso requerido:** `students:write`.
+
         Registra un estudiante.
 
         **Regla de negocio:** el carné es único (sin distinguir mayúsculas ni espacios en los extremos).
@@ -72,8 +168,12 @@ paths:
                 validation:
                   summary: Validación de campos
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "La solicitud contiene datos inválidos."
+                    instance: "/api/students"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "VALIDATION_ERROR"
                     message: "La solicitud contiene datos inválidos."
@@ -86,12 +186,20 @@ paths:
                 malformed:
                   summary: JSON mal formado
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "La solicitud es inválida o está mal formada."
+                    instance: "/api/students"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "MALFORMED_REQUEST"
                     message: "La solicitud es inválida o está mal formada."
                     path: "/api/students"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: Regla de negocio violada, el carné ya está registrado.
           content:
@@ -99,8 +207,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
               example:
-                timestamp: "2026-12-11T21:45:12.123Z"
+                type: "about:blank"
+                title: "Conflict"
                 status: 409
+                detail: "Ya existe un estudiante con el carné '2026-0001'."
+                instance: "/api/students"
+                timestamp: "2026-12-11T21:45:12.123Z"
                 error: "Conflict"
                 code: "DUPLICATE_STUDENT_CARNE"
                 message: "Ya existe un estudiante con el carné '2026-0001'."
@@ -116,6 +228,8 @@ paths:
       operationId: registerCourse
       summary: Registrar curso
       description: |
+        **Permiso requerido:** `courses:write`.
+
         Registra un curso.
 
         **Reglas de negocio:** el código es único (sin distinguir mayúsculas ni espacios en los extremos)
@@ -154,8 +268,12 @@ paths:
                 validation:
                   summary: Cupo no positivo
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "La solicitud contiene datos inválidos."
+                    instance: "/api/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "VALIDATION_ERROR"
                     message: "La solicitud contiene datos inválidos."
@@ -166,12 +284,20 @@ paths:
                 malformed:
                   summary: JSON mal formado o tipo de dato incorrecto
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "La solicitud es inválida o está mal formada."
+                    instance: "/api/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "MALFORMED_REQUEST"
                     message: "La solicitud es inválida o está mal formada."
                     path: "/api/courses"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           description: Regla de negocio violada, el código ya está registrado.
           content:
@@ -179,8 +305,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
               example:
-                timestamp: "2026-12-11T21:45:12.123Z"
+                type: "about:blank"
+                title: "Conflict"
                 status: 409
+                detail: "Ya existe un curso con el código 'MAT101'."
+                instance: "/api/courses"
+                timestamp: "2026-12-11T21:45:12.123Z"
                 error: "Conflict"
                 code: "DUPLICATE_COURSE_CODE"
                 message: "Ya existe un curso con el código 'MAT101'."
@@ -205,6 +335,8 @@ paths:
       operationId: assignCourse
       summary: Asignar curso a un estudiante
       description: |
+        **Permiso requerido:** `enrollments:write`.
+
         Asigna un curso a un estudiante creando una asignación en estado `ACTIVA`.
 
         **Reglas de negocio (se evalúan en este orden):**
@@ -248,8 +380,12 @@ paths:
                 validation:
                   summary: Falta cursoId
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "La solicitud contiene datos inválidos."
+                    instance: "/api/students/1/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "VALIDATION_ERROR"
                     message: "La solicitud contiene datos inválidos."
@@ -260,12 +396,20 @@ paths:
                 invalidPathId:
                   summary: Id de la ruta con formato inválido
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "El parámetro 'id' tiene un formato inválido."
+                    instance: "/api/students/abc/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "MALFORMED_REQUEST"
                     message: "El parámetro 'id' tiene un formato inválido."
                     path: "/api/students/abc/courses"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: El estudiante o el curso no existen.
           content:
@@ -276,8 +420,12 @@ paths:
                 studentNotFound:
                   summary: Estudiante inexistente
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Not Found"
                     status: 404
+                    detail: "No existe un estudiante con id 99."
+                    instance: "/api/students/99/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Not Found"
                     code: "STUDENT_NOT_FOUND"
                     message: "No existe un estudiante con id 99."
@@ -285,8 +433,12 @@ paths:
                 courseNotFound:
                   summary: Curso inexistente
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Not Found"
                     status: 404
+                    detail: "No existe un curso con id 99."
+                    instance: "/api/students/1/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Not Found"
                     code: "COURSE_NOT_FOUND"
                     message: "No existe un curso con id 99."
@@ -301,8 +453,12 @@ paths:
                 alreadyAssigned:
                   summary: Curso repetido
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Conflict"
                     status: 409
+                    detail: "El estudiante 1 ya tiene asignado el curso 1."
+                    instance: "/api/students/1/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Conflict"
                     code: "COURSE_ALREADY_ASSIGNED"
                     message: "El estudiante 1 ya tiene asignado el curso 1."
@@ -310,8 +466,12 @@ paths:
                 courseFull:
                   summary: Cupo agotado
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Conflict"
                     status: 409
+                    detail: "El curso 'MAT101' no tiene cupo disponible."
+                    instance: "/api/students/2/courses"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Conflict"
                     code: "COURSE_FULL"
                     message: "El curso 'MAT101' no tiene cupo disponible."
@@ -325,6 +485,8 @@ paths:
       operationId: listStudentCourses
       summary: Cursos del estudiante
       description: |
+        **Permiso requerido:** `enrollments:read`.
+
         Lista los cursos con asignación activa del estudiante, en orden de asignación.
         Si el estudiante no tiene cursos devuelve una lista vacía.
 
@@ -355,12 +517,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
               example:
-                timestamp: "2026-12-11T21:45:12.123Z"
+                type: "about:blank"
+                title: "Bad Request"
                 status: 400
+                detail: "El parámetro 'id' tiene un formato inválido."
+                instance: "/api/students/abc/courses"
+                timestamp: "2026-12-11T21:45:12.123Z"
                 error: "Bad Request"
                 code: "MALFORMED_REQUEST"
                 message: "El parámetro 'id' tiene un formato inválido."
                 path: "/api/students/abc/courses"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: El estudiante no existe.
           content:
@@ -368,8 +538,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
               example:
-                timestamp: "2026-12-11T21:45:12.123Z"
+                type: "about:blank"
+                title: "Not Found"
                 status: 404
+                detail: "No existe un estudiante con id 99."
+                instance: "/api/students/99/courses"
+                timestamp: "2026-12-11T21:45:12.123Z"
                 error: "Not Found"
                 code: "STUDENT_NOT_FOUND"
                 message: "No existe un estudiante con id 99."
@@ -383,6 +557,8 @@ paths:
       operationId: listCourseStudents
       summary: Estudiantes de un curso por rango de fechas de asignación
       description: |
+        **Permiso requerido:** `courses:read`.
+
         Lista los estudiantes con asignación `ACTIVA` en el curso `{code}` cuya fecha de asignación
         está dentro del rango `[from, to]`. Ambos días se incluyen completos y se interpretan en UTC
         (`from 00:00:00Z` ≤ fecha < `to+1 00:00:00Z`). Orden: fecha de asignación ascendente.
@@ -442,8 +618,12 @@ paths:
                 invalidRange:
                   summary: Rango invertido
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "La fecha 'from' (2026-02-01) no puede ser posterior a 'to' (2026-01-01)."
+                    instance: "/api/courses/MAT101/students"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "INVALID_DATE_RANGE"
                     message: "La fecha 'from' (2026-02-01) no puede ser posterior a 'to' (2026-01-01)."
@@ -451,12 +631,20 @@ paths:
                 malformedDate:
                   summary: Fecha con formato inválido
                   value:
-                    timestamp: "2026-12-11T21:45:12.123Z"
+                    type: "about:blank"
+                    title: "Bad Request"
                     status: 400
+                    detail: "El parámetro 'from' tiene un formato inválido."
+                    instance: "/api/courses/MAT101/students"
+                    timestamp: "2026-12-11T21:45:12.123Z"
                     error: "Bad Request"
                     code: "MALFORMED_REQUEST"
                     message: "El parámetro 'from' tiene un formato inválido."
                     path: "/api/courses/MAT101/students"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: El curso no existe.
           content:
@@ -464,8 +652,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
               example:
-                timestamp: "2026-12-11T21:45:12.123Z"
+                type: "about:blank"
+                title: "Not Found"
                 status: 404
+                detail: "No existe un curso con el código 'XYZ999'."
+                instance: "/api/courses/XYZ999/students"
+                timestamp: "2026-12-11T21:45:12.123Z"
                 error: "Not Found"
                 code: "COURSE_NOT_FOUND"
                 message: "No existe un curso con el código 'XYZ999'."
@@ -474,7 +666,72 @@ paths:
           $ref: '#/components/responses/InternalError'
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token obtenido en `POST /api/auth/login`.
+  headers:
+    WwwAuthenticate:
+      description: Esquema de autenticación esperado.
+      schema:
+        type: string
+        example: "Bearer"
   responses:
+    Unauthorized:
+      description: Falta el token, o es inválido, ha expirado o procede de otro emisor.
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticate'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            missingToken:
+              summary: Sin token
+              value:
+                type: "about:blank"
+                title: "Unauthorized"
+                status: 401
+                detail: "Se requiere autenticación con un token Bearer."
+                instance: "/api/courses"
+                timestamp: "2026-12-11T21:45:12.123Z"
+                error: "Unauthorized"
+                code: "UNAUTHORIZED"
+                message: "Se requiere autenticación con un token Bearer."
+                path: "/api/courses"
+            invalidToken:
+              summary: Token inválido o expirado
+              value:
+                type: "about:blank"
+                title: "Unauthorized"
+                status: 401
+                detail: "El token no es válido o ha expirado."
+                instance: "/api/courses"
+                timestamp: "2026-12-11T21:45:12.123Z"
+                error: "Unauthorized"
+                code: "TOKEN_INVALID"
+                message: "El token no es válido o ha expirado."
+                path: "/api/courses"
+    Forbidden:
+      description: El token es válido, pero no incluye el permiso que exige la operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            type: "about:blank"
+            title: "Forbidden"
+            status: 403
+            detail: "No tiene permiso para realizar esta operación."
+            instance: "/api/courses"
+            timestamp: "2026-12-11T21:45:12.123Z"
+            error: "Forbidden"
+            code: "FORBIDDEN"
+            message: "No tiene permiso para realizar esta operación."
+            path: "/api/courses"
     UnsupportedMediaType:
       description: El cuerpo no es `application/json`.
       content:
@@ -482,8 +739,12 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
           example:
-            timestamp: "2026-12-11T21:45:12.123Z"
+            type: "about:blank"
+            title: "Unsupported Media Type"
             status: 415
+            detail: "Tipo de contenido no soportado. Use application/json."
+            instance: "/api/students"
+            timestamp: "2026-12-11T21:45:12.123Z"
             error: "Unsupported Media Type"
             code: "UNSUPPORTED_MEDIA_TYPE"
             message: "Tipo de contenido no soportado. Use application/json."
@@ -495,14 +756,46 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
           example:
-            timestamp: "2026-12-11T21:45:12.123Z"
+            type: "about:blank"
+            title: "Internal Server Error"
             status: 500
+            detail: "Ocurrió un error interno. Intente nuevamente más tarde."
+            instance: "/api/students"
+            timestamp: "2026-12-11T21:45:12.123Z"
             error: "Internal Server Error"
             code: "INTERNAL_ERROR"
             message: "Ocurrió un error interno. Intente nuevamente más tarde."
             path: "/api/students"
 
   schemas:
+    LoginRequest:
+      type: object
+      required: [usuario, contrasena]
+      properties:
+        usuario:
+          type: string
+          maxLength: 50
+          example: "admin"
+        contrasena:
+          type: string
+          format: password
+          maxLength: 72
+    LoginResponse:
+      type: object
+      required: [token, tipo, expiraEnSegundos]
+      properties:
+        token:
+          type: string
+          description: JWT con `sub`, `iss`, `iat`, `exp`, `role` y `permissions`.
+        tipo:
+          type: string
+          enum: [Bearer]
+        expiraEnSegundos:
+          type: integer
+          format: int64
+          description: Segundos de validez desde la emisión.
+          example: 1800
+
     RegisterStudentRequest:
       type: object
       required: [carne, nombre, correo]
@@ -720,9 +1013,26 @@ components:
 
     ApiError:
       type: object
-      description: Cuerpo uniforme de cualquier respuesta de error.
-      required: [timestamp, status, error, code, message, path]
+      description: |
+        Cuerpo uniforme de cualquier respuesta de error: miembros de Problem Details (RFC 9457) más
+        extensiones. `error`, `message` y `path` repiten `title`, `detail` e `instance` por
+        compatibilidad con clientes anteriores.
+      required: [type, title, status, detail, instance, timestamp, error, code, message, path]
       properties:
+        type:
+          type: string
+          format: uri-reference
+          description: Siempre `about:blank`; el motivo concreto está en `code`.
+        title:
+          type: string
+          description: Descripción estándar del estado HTTP.
+        detail:
+          type: string
+          description: Mensaje legible para personas.
+        instance:
+          type: string
+          format: uri-reference
+          description: Ruta de la solicitud.
         timestamp:
           type: string
           format: date-time
@@ -732,15 +1042,15 @@ components:
           description: Código de estado HTTP.
         error:
           type: string
-          description: Descripción estándar del estado HTTP.
+          description: Igual que `title`.
         code:
           $ref: '#/components/schemas/ErrorCode'
         message:
           type: string
-          description: Mensaje legible para personas.
+          description: Igual que `detail`.
         path:
           type: string
-          description: Ruta de la solicitud.
+          description: Igual que `instance`.
         violations:
           type: array
           description: Detalle por campo. Solo presente cuando `code` es `VALIDATION_ERROR`.
@@ -769,6 +1079,10 @@ components:
         - METHOD_NOT_ALLOWED
         - UNSUPPORTED_MEDIA_TYPE
         - INTERNAL_ERROR
+        - UNAUTHORIZED
+        - TOKEN_INVALID
+        - INVALID_CREDENTIALS
+        - FORBIDDEN
         - STUDENT_NOT_FOUND
         - COURSE_NOT_FOUND
         - DUPLICATE_STUDENT_CARNE

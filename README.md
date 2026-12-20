@@ -6,6 +6,7 @@ API REST de una unidad académica ficticia para **registrar estudiantes, registr
 - **Vertical Slice Architecture (VSA)** con endpoints en estilo **REPR** (Request-Endpoint-Response) y un **Command** como entrada de cada caso de uso.
 - **PostgreSQL** (Docker Compose) con **JPA/Hibernate** y migraciones versionadas con **Flyway**.
 - Asignación de cursos **transaccional**: descontar cupo y registrar la asignación ocurren juntos o no ocurren.
+- **Spring Security + JWT**: cada operación exige un permiso (401 sin token válido, 403 sin el permiso).
 - Validación con **Jakarta Bean Validation**, errores **uniformes** y contrato **OpenAPI** con respuestas de éxito y de error.
 
 ## Requisitos
@@ -20,7 +21,7 @@ API REST de una unidad académica ficticia para **registrar estudiantes, registr
 
 ## Base de datos (Docker Compose)
 
-Las credenciales viven en un archivo `.env` que **no se versiona** (está en `.gitignore`). Créelo desde la plantilla y cambie la contraseña:
+Las credenciales viven en un archivo `.env` que **no se versiona** (está en `.gitignore`). Créelo desde la plantilla y cambie **todos** los valores `cambia-esto...` (los de seguridad se explican en [Seguridad (Fase 4)](#seguridad-fase-4)):
 
 ```bash
 cp .env.example .env        # Windows: copy .env.example .env
@@ -74,34 +75,105 @@ java -jar target/enrollment-api-1.0.0.jar
 
 > Si `./mvnw` no tiene permiso de ejecución al descomprimir el .zip: `chmod +x mvnw`.
 
+## Seguridad (Fase 4)
+
+Cada solicitud se autentica con un **JWT Bearer** firmado con HS256 y emitido por la propia API. Cada operación exige un **permiso**, no un rol. Sin token válido la respuesta es 401; con token válido pero sin el permiso, 403. Ambas usan el mismo formato que el resto de errores ([docs/API.md](docs/API.md#formato-de-error)).
+
+### Variables de entorno
+
+| Variable | Obligatoria | Descripción |
+|---|---|---|
+| `JWT_SECRET` | sí | Clave de firma, mínimo 32 bytes. Genérela con `openssl rand -base64 48` |
+| `JWT_ISSUER` | no (`enrollment-api`) | Emisor que se escribe en el token y se exige al validarlo |
+| `JWT_EXPIRATION_SECONDS` | no (`1800`) | Duración del token, entre 1 y 3600 segundos |
+| `APP_ADMIN_PASSWORD` | sí | Contraseña del usuario `admin` (máx. 72 bytes) |
+| `APP_USER_PASSWORD` | sí | Contraseña del usuario `asistente` (máx. 72 bytes) |
+
+La aplicación **no arranca** si falta una variable obligatoria, si la clave es corta o si conserva el valor `cambia-esto...` de la plantilla. El mensaje indica qué variable corregir, sin mostrar su valor.
+
+### Arrancar con las variables
+
+Si existe un `.env` en la carpeta desde la que arranca, la aplicación lo lee sola: basta con `./mvnw spring-boot:run`. Para exportar las variables a la sesión:
+
+Linux / macOS / Git Bash:
+
+```bash
+set -a; source .env; set +a
+./mvnw spring-boot:run
+```
+
+Windows (PowerShell):
+
+```powershell
+Get-Content .env -Encoding UTF8 | Where-Object { $_ -match '^\s*[^#\s][^=]*=' } | ForEach-Object {
+  $name, $value = $_ -split '=', 2
+  Set-Item -Path "Env:$($name.Trim())" -Value $value.Trim()
+}
+.\mvnw.cmd spring-boot:run
+```
+
+### Usuarios y permisos
+
+| Permiso | Operación | `admin` (ADMIN) | `asistente` (ASSISTANT) |
+|---|---|---|---|
+| `students:write` | `POST /api/students` | sí | sí |
+| `courses:write` | `POST /api/courses` | sí | **no** |
+| `courses:read` | `GET /api/courses/{code}/students` | sí | sí |
+| `enrollments:write` | `POST /api/students/{id}/courses` | sí | sí |
+| `enrollments:read` | `GET /api/students/{id}/courses` | sí | sí |
+
+Son públicos solo `POST /api/auth/login` y la documentación (`/openapi.yaml`, `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`).
+
+### Obtener un token
+
+```bash
+curl -s -X POST localhost:8080/api/auth/login -H 'Content-Type: application/json' \
+  -d "{\"usuario\":\"admin\",\"contrasena\":\"$APP_ADMIN_PASSWORD\"}"
+# {"token":"eyJ...","tipo":"Bearer","expiraEnSegundos":1800}
+
+TOKEN=eyJ...   # pegue aquí el valor de "token"
+```
+
+Con el cliente HTTP de IntelliJ IDEA, [`requests.http`](requests.http) inicia sesión, guarda los tokens y ejecuta los tres escenarios (acceso válido, 401 y 403). En Swagger UI, pegue el token en **Authorize**.
+
+Las respuestas reales están en [docs/EVIDENCIA_FASE4.md](docs/EVIDENCIA_FASE4.md).
+
 ## Prueba rápida con curl
+
+Todas las operaciones necesitan un token. Guárdelo en `TOKEN` (ver [Obtener un token](#obtener-un-token)).
 
 ```bash
 # 1. Registrar estudiante  -> 201
-curl -s -X POST localhost:8080/api/students -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8080/api/students -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"carne":"2026-0001","nombre":"Ana","apellido":"López","correo":"ana@universidad.edu"}'
 
 # 2. Registrar curso (cupo 1)  -> 201
-curl -s -X POST localhost:8080/api/courses -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8080/api/courses -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"codigo":"MAT101","nombre":"Matemática I","descripcion":"Álgebra","cupo":1}'
 
 # 3. Asignar curso 1 al estudiante 1  -> 201
-curl -s -X POST localhost:8080/api/students/1/courses -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8080/api/students/1/courses -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"cursoId":1}'
 
 # 4. Repetir la asignación  -> 409 COURSE_ALREADY_ASSIGNED
-curl -s -X POST localhost:8080/api/students/1/courses -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8080/api/students/1/courses -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"cursoId":1}'
 
 # 5. Cursos del estudiante  -> 200
-curl -s localhost:8080/api/students/1/courses
+curl -s localhost:8080/api/students/1/courses -H "Authorization: Bearer $TOKEN"
 
 # 6. Entrada inválida (cupo 0)  -> 400 VALIDATION_ERROR
-curl -s -X POST localhost:8080/api/courses -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8080/api/courses -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"codigo":"X1","nombre":"X","cupo":0}'
 
 # 7. Estudiantes del curso MAT101 asignados en un rango de fechas (inclusive, UTC)  -> 200
-curl -s 'localhost:8080/api/courses/MAT101/students?from=2026-01-01&to=2026-12-31'
+curl -s 'localhost:8080/api/courses/MAT101/students?from=2026-01-01&to=2026-12-31' \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 En Windows PowerShell use `curl.exe` (no el alias `curl`) o, más simple, Swagger UI.
@@ -114,18 +186,21 @@ enrollment-api/
 ├── pom.xml
 ├── docker-compose.yml               PostgreSQL 16 + volumen persistente
 ├── .env.example                     Plantilla de credenciales (.env no se versiona)
+├── requests.http                    Acceso válido, 401 y 403 (cliente HTTP de IntelliJ)
 ├── docs/
 │   ├── openapi.yaml                 Contrato OpenAPI (éxito y error)
 │   ├── ARCHITECTURE.md              VSA, REPR y reglas de dependencia
 │   ├── DATA_MODEL.md                Entidades, campos y restricciones
 │   ├── API.md                       Endpoints, reglas, errores y ejemplos
+│   ├── EVIDENCIA_FASE4.md           Respuestas observadas: acceso válido, 401 y 403
 │   └── DECISIONS.md                 Decisiones, supuestos y campos agregados
 └── src/
     ├── main/java/com/academia/enrollment/
     │   ├── EnrollmentApplication.java
     │   ├── config/                  Beans de configuración (Clock)
-    │   ├── shared/                  Núcleo compartido: dominio, puertos, persistencia JPA, errores
+    │   ├── shared/                  Núcleo compartido: dominio, puertos, persistencia JPA, errores, seguridad
     │   └── features/                Un paquete por slice (caso de uso)
+    │       ├── auth/login/             <- emite el JWT
     │       ├── students/registerstudent/
     │       ├── courses/registercourse/
     │       ├── courses/listcoursestudents/ <- GET por rango de fechas (consulta propia del slice)
@@ -146,6 +221,7 @@ Cada slice contiene todo lo suyo: `Request`, `Endpoint`, `Response`, `Command`/`
 - [Modelo de datos](docs/DATA_MODEL.md)
 - [API: endpoints, reglas y errores](docs/API.md)
 - [Decisiones, supuestos y campos agregados](docs/DECISIONS.md)
+- [Evidencia de la Fase 4](docs/EVIDENCIA_FASE4.md)
 - [Contrato OpenAPI](docs/openapi.yaml)
 
 ## Pruebas
@@ -157,7 +233,11 @@ Cada slice contiene todo lo suyo: `Request`, `Endpoint`, `Response`, `Command`/`
 | Suite | Base de datos | Requiere |
 |---|---|---|
 | `AssignCourseHandlerTest`, `RegistrationHandlersTest` | Dobles en memoria (sin Spring) | Nada |
+| `SecurityPropertiesTest`, `GlobalExceptionHandlerSecurityTest` | Ninguna | Nada |
+| `SecurityIntegrationTest` (login, 401, 403, rutas públicas) | H2 en modo PostgreSQL | Nada |
 | `PostgresEnrollmentApiIntegrationTest` | PostgreSQL 16 real con **Testcontainers** | Docker en ejecución; si no hay Docker la clase se **omite** |
 | `H2EnrollmentApiIntegrationTest` | H2 en modo PostgreSQL (perfil `h2`) | Nada |
 
-Las dos suites de integración ejecutan **las mismas pruebas** (`AbstractEnrollmentApiIntegrationTest`) y las mismas migraciones Flyway: flujo HTTP completo, rollback de la transacción de asignación, concurrencia sobre el último lugar, restricciones `UNIQUE`/`CHECK`, consulta por rango de fechas e intento de inyección SQL. La referencia es la de PostgreSQL; la de H2 permite verificar todo en equipos sin Docker.
+Las pruebas usan credenciales ficticias de `src/test/resources/config/application.yml`; no necesitan `.env`.
+
+Las suites `Postgres...` y `H2...` ejecutan **las mismas pruebas** (`AbstractEnrollmentApiIntegrationTest`) y las mismas migraciones Flyway: flujo HTTP completo, rollback de la transacción de asignación, concurrencia sobre el último lugar, restricciones `UNIQUE`/`CHECK`, consulta por rango de fechas e intento de inyección SQL. La referencia es la de PostgreSQL; la de H2 permite verificar todo en equipos sin Docker.

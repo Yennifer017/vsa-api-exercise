@@ -7,6 +7,7 @@ En lugar de organizar el código por capas técnicas (`controllers/`, `services/
 ```
 com.academia.enrollment
 ├── features/                              <- un paquete por slice
+│   ├── auth/login/                        <- comprueba credenciales y emite el JWT
 │   ├── students/registerstudent/
 │   ├── courses/registercourse/
 │   ├── courses/listcoursestudents/        <- incluye su propia consulta JPQL (CourseStudentsReader)
@@ -18,6 +19,7 @@ com.academia.enrollment
 │   ├── persistence/   Entidades JPA + adaptadores Jpa*Repository que implementan los puertos
 │   ├── error/         ErrorCode y excepciones de aplicación (sin HTTP)
 │   ├── web/           ApiError, FieldViolation, GlobalExceptionHandler (traducción a HTTP)
+│   ├── security/      Cadena de filtros, permisos, JWT, usuarios semilla, 401/403
 │   └── util/          TextNormalizer
 └── config/            Clock
 ```
@@ -71,6 +73,8 @@ features/*/Endpoint ──▶ features/*/Handler ──▶ shared/domain (entida
                                   shared/persistence ─┘ (implementa los puertos)
 
 shared/web (GlobalExceptionHandler) ──▶ shared/error
+
+features/auth/login/LoginHandler ──▶ shared/security (UserAccountRepository, JwtTokenIssuer)
 ```
 
 - Un slice **no depende de otro slice**. Si dos slices necesitan lo mismo, ese elemento sube a `shared/`.
@@ -88,11 +92,31 @@ shared/web (GlobalExceptionHandler) ──▶ shared/error
 | Bean Validation (`@Valid`) | 400 | `VALIDATION_ERROR` (+ `violations[]`) |
 | JSON ilegible, id de ruta no numérico | 400 | `MALFORMED_REQUEST` |
 | `InvalidRequestException` | 400 | `INVALID_DATE_RANGE` |
+| Sin token (filtros de seguridad) | 401 | `UNAUTHORIZED` |
+| Token inválido, expirado o de otro emisor | 401 | `TOKEN_INVALID` |
+| `InvalidCredentialsException` (login) | 401 | `INVALID_CREDENTIALS` |
+| `AccessDeniedException` | 403 | `FORBIDDEN` |
 | `ResourceNotFoundException` | 404 | `STUDENT_NOT_FOUND`, `COURSE_NOT_FOUND` |
 | `BusinessRuleViolationException` | 409 | `DUPLICATE_STUDENT_CARNE`, `DUPLICATE_COURSE_CODE`, `COURSE_ALREADY_ASSIGNED`, `COURSE_FULL` |
 | `DataIntegrityViolationException` no traducida por el caso de uso | 409 | `DATA_INTEGRITY_VIOLATION` |
 | Ruta inexistente / método / tipo de contenido | 404 / 405 / 415 | `ENDPOINT_NOT_FOUND` / `METHOD_NOT_ALLOWED` / `UNSUPPORTED_MEDIA_TYPE` |
 | Cualquier otra | 500 | `INTERNAL_ERROR` (sin filtrar detalles internos) |
+
+## Seguridad
+
+```
+Solicitud ─▶ BearerTokenAuthenticationFilter ─▶ AuthorizationFilter ─▶ Spring MVC ─▶ slice
+                 │ token rechazado                  │ sin token / sin permiso
+                 └───────────────┬──────────────────┘
+                                 ▼
+          ApiErrorSecurityHandlers ─▶ GlobalExceptionHandler ─▶ ApiError (401 / 403)
+```
+
+- **Reglas centralizadas.** `SecurityConfig` contiene la lista cerrada de rutas públicas y el permiso de cada operación. Los slices de negocio no conocen la seguridad. Lo que no tenga regla propia exige al menos un token válido.
+- **Sin estado.** No hay sesión: cada solicitud se autentica solo con su token.
+- **Validación del token** (`JwtConfig`): firma HS256, expiración (con 60 s de tolerancia de reloj) y emisor. El claim `permissions` se convierte en autoridades sin prefijo y `role` en `ROLE_<rol>`.
+- **Un solo formato de error.** Los filtros actúan antes de Spring MVC, donde `@RestControllerAdvice` no llega. Por eso `ApiErrorSecurityHandlers` delega en el `HandlerExceptionResolver`, y `GlobalExceptionHandler` construye también el 401 y el 403. Además, si en el futuro se usa `@PreAuthorize`, su `AccessDeniedException` ya responde 403 y no 500.
+- **Configuración.** `SecurityProperties` se valida antes de crear los beans, también antes de conectar a la base de datos. Si algo falta, el arranque se detiene con un mensaje que nombra la variable, nunca su valor.
 
 ## Persistencia, transacciones y concurrencia
 
@@ -115,7 +139,8 @@ El contrato es **contract-first**: `docs/openapi.yaml` se escribe a mano, se pub
 3. `Handler` con las reglas de negocio, dependiendo solo de puertos de `shared/domain`.
 4. `Response` y `Endpoint` (el único que usa tipos HTTP).
 5. Lanzar `ResourceNotFoundException` / `BusinessRuleViolationException` con un `ErrorCode` nuevo si hace falta.
-6. Documentar en `docs/openapi.yaml` y añadir pruebas.
+6. Declarar el permiso de la operación en `SecurityConfig` (y en `Permissions` / `Role` si es nuevo). Si es un `GET`, añadir la misma regla para `HEAD`.
+7. Documentar en `docs/openapi.yaml` y añadir pruebas.
 
 ## Estrategia de pruebas
 
@@ -125,4 +150,7 @@ El contrato es **contract-first**: `docs/openapi.yaml` se escribe a mano, se pub
 | `RegistrationHandlersTest` | Unicidad de carné y código, normalización |
 | `PostgresEnrollmentApiIntegrationTest` | Suite de integración contra PostgreSQL real (Testcontainers; se omite sin Docker) |
 | `H2EnrollmentApiIntegrationTest` | La misma suite contra H2 en modo PostgreSQL |
+| `SecurityIntegrationTest` | Login, 401 (sin token, firma, expiración, emisor), 403 por permiso, rutas públicas y formato de error |
+| `SecurityPropertiesTest` | El arranque falla si falta un secreto o es inseguro |
+| `GlobalExceptionHandlerSecurityTest` | Una excepción de seguridad dentro de Spring MVC no termina en 500 |
 | `AbstractEnrollmentApiIntegrationTest` | Pruebas compartidas: HTTP con `MockMvc`, rollback, concurrencia, restricciones, rango de fechas, inyección SQL |

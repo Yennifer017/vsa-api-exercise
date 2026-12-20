@@ -10,3 +10,6 @@ target/
 
 # Credenciales locales (use .env.example como plantilla)
 .env
+.env.*
+!.env.example
+http-client.private.env.json

@@ -83,6 +83,7 @@ En E1/E2 los handlers eran `synchronized` (datos en memoria). En E3 se reemplaz�
 | PostgreSQL | 16 (Docker Compose) | Base de datos relacional requerida en E3 |
 | Spring Data JPA / Hibernate | gestionado por Spring Boot | Persistencia (ver D-13) |
 | Flyway | gestionado por Spring Boot | Migraciones versionadas y reproducibles |
+| Spring Security (resource server) + Nimbus | gestionado por Spring Boot | Emisión y validación de JWT (ver D-18) |
 | Testcontainers + H2 | gestionados por Spring Boot | Pruebas contra PostgreSQL real y, sin Docker, contra H2 (ver D-17) |
 
 El Maven Wrapper (`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties`) se escribió a mano en modo *script-only* (descarga Maven la primera vez a `~/.m2/wrapper`). Es compatible con el wrapper estándar: puede regenerarse con `mvn wrapper:wrapper` si se prefiere la versión oficial. Soporta la variable `MVNW_REPOURL` para usar un espejo de Maven.
@@ -134,9 +135,54 @@ La misma suite (`AbstractEnrollmentApiIntegrationTest`) corre dos veces:
 
 La unicidad sin distinguir mayúsculas usa una migración V2 distinta por motor (`db/vendor/{vendor}`), porque H2 no admite índices sobre expresiones.
 
+## D-18 · Firma del JWT: HS256 y no RSA
+
+La misma aplicación emite y valida los tokens, así que una clave simétrica es suficiente y solo hay un secreto que administrar. RSA conviene cuando otros servicios deben validar el token sin poder emitirlo; en ese caso bastaría con cambiar el codificador y el decodificador en `JwtConfig`.
+
+- La clave exige 32 bytes como mínimo, el tamaño de salida de SHA-256.
+- El decodificador acepta solo HS256, lo que descarta tokens con `alg: none` u otro algoritmo.
+- Quien conozca `JWT_SECRET` puede emitir tokens con cualquier permiso. Cambiar la clave invalida todos los tokens.
+
+## D-19 · Permisos y no roles
+
+Las reglas preguntan por el permiso (`courses:write`), no por el rol. El rol (`Role`) solo agrupa los permisos que recibe cada usuario. Así se puede cambiar lo que hace un rol sin tocar las reglas de acceso.
+
+- Los permisos viajan en el token. Si cambian, el usuario los recibe en su siguiente login.
+- `GET /api/courses/{code}/students` exige `courses:read` porque el recurso consultado es el curso; `GET /api/students/{id}/courses` exige `enrollments:read`.
+- Las reglas están en el `SecurityFilterChain` y no en `@PreAuthorize`: se leen todas en un solo lugar y los slices no dependen de la seguridad.
+
+## D-20 · Usuarios semilla en memoria
+
+Los datos de negocio están en PostgreSQL, pero los usuarios (`admin` y `asistente`) están en memoria porque así lo pide la Fase 4. Las contraseñas vienen del entorno y se convierten a BCrypt al arrancar.
+
+- **Costo:** para cambiar una contraseña hay que reiniciar, y no se pueden crear usuarios.
+- `UserAccountRepository` es un puerto: pasar a una tabla solo requiere otro adaptador.
+- Usuario inexistente y contraseña incorrecta dan la misma respuesta. Además, BCrypt se ejecuta en ambos casos para que el tiempo no revele qué usuarios existen.
+
+## D-21 · Expiración corta y sin renovación
+
+El token dura 30 minutos por defecto y 60 como máximo. Un JWT sin estado no se puede revocar, así que su duración limita el daño si se filtra. No hay *refresh token*: al vencer se inicia sesión de nuevo. La validación tolera 60 segundos de desfase de reloj (valor por defecto de Spring Security).
+
+## D-22 · CSRF deshabilitado
+
+CSRF aprovecha credenciales que el navegador envía solo, como las cookies. Esta API no usa cookies ni sesión: el cliente añade el token al encabezado `Authorization` de forma explícita, y otro sitio no puede hacerlo por él. Si algún día el token se guardara en una cookie, habría que habilitar la protección.
+
+## D-23 · Problem Details sobre el `ApiError` existente
+
+La Fase 4 pide Problem Details, pero las fases 1 a 3 ya usaban un `ApiError` propio. Se añadieron `type`, `title`, `detail` e `instance` a **todos** los errores, sin quitar ningún campo.
+
+- **Costo:** `error`, `message` y `path` quedan duplicados. Pueden retirarse cuando ningún cliente los use.
+- El `Content-Type` sigue siendo `application/json`, el mismo del resto de errores. Cambiarlo a `application/problem+json` afectaría a los clientes actuales; es una sola línea en `GlobalExceptionHandler.build`.
+- `TOKEN_INVALID` agrupa firma incorrecta, expiración y emisor incorrecto, para no revelar el motivo.
+
+## D-24 · Secretos fuera de Git
+
+Los secretos vienen del entorno o de `.env`, que está en `.gitignore`. La aplicación no arranca si falta alguno, y también rechaza los valores `cambia-esto...` de `.env.example`: son públicos, y cualquiera podría firmar tokens con ellos.
+
 ## Fuera de alcance (no se implementó)
 
 - Cancelar o eliminar asignaciones; editar o eliminar estudiantes y cursos.
 - Listados generales (`GET /api/students`, `GET /api/courses`) y consulta por id.
-- Paginación, autenticación/autorización, CORS, métricas.
+- Paginación, CORS, métricas.
+- Renovación y revocación de tokens, gestión de usuarios, límite de intentos de login.
 - Unicidad de correo.

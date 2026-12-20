@@ -4,17 +4,51 @@ Contrato formal: [`openapi.yaml`](openapi.yaml) (también en `http://localhost:8
 
 - Formato: JSON (`Content-Type: application/json`) en solicitudes y respuestas.
 - Campos de fecha: ISO-8601 en UTC, por ejemplo `2026-12-11T21:45:12.123Z`.
+- Todas las operaciones, salvo el login, exigen `Authorization: Bearer <token>` y un permiso.
 - Todos los errores usan el mismo cuerpo ([ver formato](#formato-de-error)).
 
 ## Resumen
 
-| Método | Ruta | Descripción | Éxito |
+| Método | Ruta | Descripción | Permiso | Éxito |
+|---|---|---|---|---|
+| POST | `/api/auth/login` | Iniciar sesión | público | 200 |
+| POST | `/api/students` | Registrar estudiante | `students:write` | 201 |
+| POST | `/api/courses` | Registrar curso | `courses:write` | 201 |
+| POST | `/api/students/{id}/courses` | Asignar curso a un estudiante | `enrollments:write` | 201 |
+| GET | `/api/students/{id}/courses` | Cursos del estudiante | `enrollments:read` | 200 |
+| GET | `/api/courses/{code}/students?from=&to=` | Estudiantes de un curso por rango de fechas | `courses:read` | 200 |
+
+Además de las respuestas de cada sección, toda operación protegida puede responder:
+
+| HTTP | Cuándo | `code` |
+|---|---|---|
+| 401 | No se envió token | `UNAUTHORIZED` |
+| 401 | El token es inválido, expiró o es de otro emisor (no se indica cuál) | `TOKEN_INVALID` |
+| 403 | El token es válido pero no incluye el permiso | `FORBIDDEN` |
+
+El 401 incluye el encabezado `WWW-Authenticate: Bearer`. La autorización se evalúa antes que la validación y la existencia: sin permiso, la respuesta es 403 aunque el cuerpo sea inválido. Una ruta inexistente responde 401 sin token y 404 con token.
+
+---
+
+## POST /api/auth/login — Iniciar sesión
+
+| Campo | Tipo | Obligatorio | Validación |
 |---|---|---|---|
-| POST | `/api/students` | Registrar estudiante | 201 |
-| POST | `/api/courses` | Registrar curso | 201 |
-| POST | `/api/students/{id}/courses` | Asignar curso a un estudiante | 201 |
-| GET | `/api/students/{id}/courses` | Cursos del estudiante | 200 |
-| GET | `/api/courses/{code}/students?from=&to=` | Estudiantes de un curso por rango de fechas | 200 |
+| `usuario` | string | sí | no vacío, máx. 50 |
+| `contrasena` | string | sí | no vacío, máx. 72 |
+
+| HTTP | Cuándo | `code` |
+|---|---|---|
+| **200** | Devuelve `{ token, tipo, expiraEnSegundos }` | |
+| 400 | Campos faltantes o JSON mal formado | `VALIDATION_ERROR` / `MALFORMED_REQUEST` |
+| 401 | Usuario o contraseña incorrectos (no se indica cuál) | `INVALID_CREDENTIALS` |
+| 415 | Cuerpo no es JSON | `UNSUPPORTED_MEDIA_TYPE` |
+
+```json
+{ "token": "eyJ...", "tipo": "Bearer", "expiraEnSegundos": 1800 }
+```
+
+No envíe un encabezado `Authorization` al iniciar sesión: si lleva un token vencido, la respuesta es 401 `TOKEN_INVALID`.
 
 ---
 
@@ -171,12 +205,16 @@ Lista los estudiantes con asignación `ACTIVA` en el curso `{code}` (sin disting
 
 ## Formato de error
 
-Todas las respuestas 4xx/5xx tienen esta forma:
+Todas las respuestas 4xx/5xx tienen esta forma, con los miembros de Problem Details (RFC 9457) y extensiones propias. Se sirven como `application/json`, igual que en las fases anteriores:
 
 ```json
 {
-  "timestamp": "2026-12-11T21:45:12.123Z",
+  "type": "about:blank",
+  "title": "Conflict",
   "status": 409,
+  "detail": "El curso 'MAT101' no tiene cupo disponible.",
+  "instance": "/api/students/2/courses",
+  "timestamp": "2026-12-11T21:45:12.123Z",
   "error": "Conflict",
   "code": "COURSE_FULL",
   "message": "El curso 'MAT101' no tiene cupo disponible.",
@@ -188,8 +226,12 @@ En errores de validación se añade `violations`:
 
 ```json
 {
-  "timestamp": "2026-12-11T21:45:12.123Z",
+  "type": "about:blank",
+  "title": "Bad Request",
   "status": 400,
+  "detail": "La solicitud contiene datos inválidos.",
+  "instance": "/api/courses",
+  "timestamp": "2026-12-11T21:45:12.123Z",
   "error": "Bad Request",
   "code": "VALIDATION_ERROR",
   "message": "La solicitud contiene datos inválidos.",
@@ -200,12 +242,14 @@ En errores de validación se añade `violations`:
 
 | Campo | Descripción |
 |---|---|
-| `timestamp` | Instante UTC del error |
+| `type` | Siempre `about:blank`; el motivo concreto está en `code` |
+| `title` | Descripción estándar del código HTTP |
 | `status` | Código HTTP |
-| `error` | Descripción estándar del código HTTP |
+| `detail` | Mensaje legible |
+| `instance` | Ruta solicitada |
+| `timestamp` | Instante UTC del error |
 | `code` | Código estable de la API para que el cliente decida qué hacer (ver catálogo) |
-| `message` | Mensaje legible |
-| `path` | Ruta solicitada |
+| `error`, `message`, `path` | Iguales a `title`, `detail` e `instance`; se conservan por compatibilidad |
 | `violations` | Solo en `VALIDATION_ERROR`: lista de `{ field, message }` |
 
 ### Catálogo de códigos
@@ -215,6 +259,10 @@ En errores de validación se añade `violations`:
 | `VALIDATION_ERROR` | 400 | Algún campo no cumple las restricciones (ver `violations`) |
 | `MALFORMED_REQUEST` | 400 | JSON ilegible, tipo de dato incorrecto, parámetro faltante o con formato inválido |
 | `INVALID_DATE_RANGE` | 400 | En un rango de fechas, `from` es posterior a `to` |
+| `UNAUTHORIZED` | 401 | Falta el token |
+| `TOKEN_INVALID` | 401 | Token inválido, expirado o de otro emisor |
+| `INVALID_CREDENTIALS` | 401 | Usuario o contraseña incorrectos |
+| `FORBIDDEN` | 403 | El token no incluye el permiso necesario |
 | `STUDENT_NOT_FOUND` | 404 | No existe el estudiante |
 | `COURSE_NOT_FOUND` | 404 | No existe el curso |
 | `ENDPOINT_NOT_FOUND` | 404 | La ruta no existe |

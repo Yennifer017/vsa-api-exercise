@@ -1,0 +1,11 @@
+# Valores ficticios, solo para pruebas: la suite no depende de .env ni de variables de entorno.
+# Está en config/ para sumarse al application.yml principal y tener prioridad sobre él.
+app:
+  security:
+    jwt:
+      secret: clave-ficticia-solo-para-pruebas-automatizadas
+      issuer: enrollment-api-test
+      expiration-seconds: 900
+    users:
+      admin-password: admin-solo-pruebas
+      user-password: asistente-solo-pruebas

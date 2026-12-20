@@ -1,4 +1,6 @@
 * text=auto
 mvnw text eol=lf
 *.sh text eol=lf
+# LF en todos los sistemas: con CRLF, `source .env` dejaría un \r al final de cada valor
+.env.example text eol=lf
 *.cmd text eol=crlf
