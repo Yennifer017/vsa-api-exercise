@@ -14,20 +14,25 @@ API REST de una unidad académica ficticia para **registrar estudiantes, registr
 | Herramienta | Versión |
 |---|---|
 | JDK | 17 o superior (verifique con `java -version`) |
-| Docker + Docker Compose | Para la base de datos PostgreSQL (y las pruebas con Testcontainers) |
+| Docker + Docker Compose | Para la base de datos PostgreSQL, el backend en contenedor (y las pruebas con Testcontainers) |
 | Conexión a Internet | Solo la primera vez, para que el wrapper descargue Maven y las dependencias |
 
 **No necesita instalar Maven**: el proyecto incluye Maven Wrapper (`mvnw` / `mvnw.cmd`).
 
-## Base de datos (Docker Compose)
+## Docker Compose (base de datos y backend)
 
 Las credenciales viven en un archivo `.env` que **no se versiona** (está en `.gitignore`). Créelo desde la plantilla y cambie **todos** los valores `cambia-esto...` (los de seguridad se explican en [Seguridad (Fase 4)](#seguridad-fase-4)):
 
 ```bash
 cp .env.example .env        # Windows: copy .env.example .env
-docker compose up -d        # PostgreSQL 16 con volumen persistente "pgdata"
-docker compose ps           # espere a que el estado sea "healthy"
+docker compose up -d --build     # PostgreSQL 16 (volumen "pgdata") y backend
+docker compose ps                # espere a que ambos estén "healthy"
+docker compose logs -f backend   # registro del backend
 ```
+
+La API queda en `http://localhost:8080` (cambie `APP_PORT` en `.env` si ese puerto está ocupado). El backend espera a que PostgreSQL esté listo y se conecta por la red interna de Compose a `postgres:5432`; no usa `DB_HOST` ni `DB_PORT` del `.env`, que son para conectarse desde el equipo. Después de cambiar el código, repita `docker compose up -d --build`.
+
+Para levantar **solo la base de datos** y ejecutar el backend con Maven: `docker compose up -d postgres`.
 
 La aplicación lee el mismo `.env` (`spring.config.import: optional:file:.env[.properties]`); las variables de entorno del sistema tienen prioridad. Al arrancar, **Flyway** aplica las migraciones de `src/main/resources/db/migration/` y Hibernate solo valida el esquema (`ddl-auto: validate`).
 
@@ -38,6 +43,7 @@ La aplicación lee el mismo `.env` (`spring.config.import: optional:file:.env[.p
 | `DB_NAME` | Base de datos | `enrollment` |
 | `DB_USERNAME` | Usuario | `enrollment` |
 | `DB_PASSWORD` | Contraseña | (la suya) |
+| `APP_PORT` | Puerto del equipo para el backend en Docker | `8080` |
 
 > **¿Por qué 5433 y no 5432?** Si en el equipo hay un PostgreSQL instalado de forma nativa (por ejemplo, el servicio `postgresql-x64-NN` en Windows), este ya ocupa el puerto 5432. Docker publica el mismo puerto sin error, pero las conexiones a `localhost:5432` llegan al PostgreSQL local, y la aplicación falla al arrancar (`password authentication failed for user "enrollment"` o `database "enrollment" does not exist`). Por eso la plantilla publica el contenedor en el 5433. Si su puerto 5432 está libre, puede usarlo cambiando `DB_PORT` en `.env`. Para ver qué proceso ocupa un puerto: `netstat -ano | findstr :5432` (Windows) o `lsof -i :5432` (Linux/macOS).
 
@@ -184,7 +190,8 @@ En Windows PowerShell use `curl.exe` (no el alias `curl`) o, más simple, Swagge
 enrollment-api/
 ├── mvnw, mvnw.cmd, .mvn/            Maven Wrapper
 ├── pom.xml
-├── docker-compose.yml               PostgreSQL 16 + volumen persistente
+├── Dockerfile, .dockerignore        Imagen del backend (JRE 17, usuario sin privilegios)
+├── docker-compose.yml               PostgreSQL 16 + volumen persistente y backend
 ├── .env.example                     Plantilla de credenciales (.env no se versiona)
 ├── requests.http                    Acceso válido, 401 y 403 (cliente HTTP de IntelliJ)
 ├── docs/

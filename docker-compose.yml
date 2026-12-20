@@ -1,9 +1,10 @@
-# Base de datos reproducible para desarrollo local.
-# Uso: cp .env.example .env  ->  docker compose up -d
+# Base de datos y backend para desarrollo local.
+# Uso: cp .env.example .env (y cambiar los valores)
+#   docker compose up -d --build      todo en contenedores
+#   docker compose up -d postgres     solo la base de datos (backend con ./mvnw spring-boot:run)
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: enrollment-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:?Defina DB_NAME en .env}
@@ -18,6 +19,34 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  backend:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Dentro de la red de Compose la base de datos es "postgres:5432". DB_HOST y DB_PORT del .env
+      # (localhost y el puerto publicado) solo sirven para conectarse desde el equipo.
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:?Defina DB_NAME en .env}
+      DB_USERNAME: ${DB_USERNAME:?Defina DB_USERNAME en .env}
+      DB_PASSWORD: ${DB_PASSWORD:?Defina DB_PASSWORD en .env}
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET en .env}
+      JWT_ISSUER: ${JWT_ISSUER:-enrollment-api}
+      JWT_EXPIRATION_SECONDS: ${JWT_EXPIRATION_SECONDS:-1800}
+      APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD:?Defina APP_ADMIN_PASSWORD en .env}
+      APP_USER_PASSWORD: ${APP_USER_PASSWORD:?Defina APP_USER_PASSWORD en .env}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/openapi.yaml"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
 volumes:
   pgdata:

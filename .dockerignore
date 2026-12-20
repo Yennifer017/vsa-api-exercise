@@ -1,0 +1,5 @@
+# Solo entra en la construcción lo que usa el Dockerfile; así .env nunca llega a la imagen.
+*
+!pom.xml
+!src
+!docs/openapi.yaml
