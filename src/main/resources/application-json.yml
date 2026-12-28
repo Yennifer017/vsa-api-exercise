@@ -1,0 +1,11 @@
+# Perfil "json": una línea JSON por evento en la consola (formato logstash de Spring Boot).
+# El MDC se incluye en cada línea, y con él "correlationId" (ver CorrelationIdFilter).
+# Se activa con SPRING_PROFILES_ACTIVE=json; docker-compose.yml lo activa por defecto.
+spring:
+  main:
+    banner-mode: "off"   # el banner es texto plano y rompería el formato
+
+logging:
+  structured:
+    format:
+      console: logstash

@@ -9,9 +9,14 @@ spring:
 
   # Credenciales solo mediante placeholders; ningún secreto real vive en el repositorio.
   datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:enrollment}
+    # logServerErrorDetail=false: sin esto, los errores de PostgreSQL llevan al log los valores de la
+    # fila que falló (carné, correo...).
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:enrollment}?logServerErrorDetail=false
     username: ${DB_USERNAME:enrollment}
     password: ${DB_PASSWORD:}
+    hikari:
+      # Con la base caída, /actuator/health responde DOWN en unos 3 s y no en 30 (valor por defecto).
+      connection-timeout: 3000
 
   jpa:
     # El esquema lo define Flyway; Hibernate solo verifica que las entidades coincidan con él.
@@ -30,6 +35,27 @@ spring:
 
 server:
   port: 8080
+
+# Actuator: solo existe /actuator/health y solo responde el estado, sin componentes ni detalles.
+management:
+  endpoints:
+    access:
+      default: none
+    web:
+      exposure:
+        include: health
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      access: read-only
+      show-details: never
+      show-components: never
+
+# Log en texto plano por defecto; el perfil "json" lo cambia a JSON (application-json.yml).
+logging:
+  pattern:
+    correlation: "[%X{correlationId:-}] "
 
 # Seguridad: los secretos vienen del entorno y no tienen valor por defecto utilizable.
 # Si falta JWT_SECRET o una contraseña, la aplicación no arranca (ver SecurityProperties).

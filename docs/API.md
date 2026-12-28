@@ -4,7 +4,8 @@ Contrato formal: [`openapi.yaml`](openapi.yaml) (también en `http://localhost:8
 
 - Formato: JSON (`Content-Type: application/json`) en solicitudes y respuestas.
 - Campos de fecha: ISO-8601 en UTC, por ejemplo `2026-12-11T21:45:12.123Z`.
-- Todas las operaciones, salvo el login, exigen `Authorization: Bearer <token>` y un permiso.
+- Toda respuesta incluye `X-Correlation-Id`, el identificador de la petición en el log.
+- Todas las operaciones, salvo el login y el health check, exigen `Authorization: Bearer <token>` y un permiso.
 - Todos los errores usan el mismo cuerpo ([ver formato](#formato-de-error)).
 
 ## Resumen
@@ -17,6 +18,7 @@ Contrato formal: [`openapi.yaml`](openapi.yaml) (también en `http://localhost:8
 | POST | `/api/students/{id}/courses` | Asignar curso a un estudiante | `enrollments:write` | 201 |
 | GET | `/api/students/{id}/courses` | Cursos del estudiante | `enrollments:read` | 200 |
 | GET | `/api/courses/{code}/students?from=&to=` | Estudiantes de un curso por rango de fechas | `courses:read` | 200 |
+| GET | `/actuator/health` | Estado del servicio (503 si falla) | público | 200 |
 
 Además de las respuestas de cada sección, toda operación protegida puede responder:
 

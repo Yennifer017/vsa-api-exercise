@@ -8,7 +8,7 @@ info:
     con migraciones Flyway.
 
     ## Seguridad
-    Todas las operaciones, salvo `POST /api/auth/login`, exigen un JWT en `Authorization: Bearer <token>`
+    Todas las operaciones, salvo `POST /api/auth/login` y `GET /actuator/health`, exigen un JWT en `Authorization: Bearer <token>`
     y un permiso concreto:
 
     | Operación                           | Permiso             |
@@ -18,6 +18,11 @@ info:
     | `GET /api/courses/{code}/students`  | `courses:read`      |
     | `POST /api/students/{id}/courses`   | `enrollments:write` |
     | `GET /api/students/{id}/courses`    | `enrollments:read`  |
+
+    ## Correlación
+    Toda respuesta incluye el encabezado `X-Correlation-Id`, el mismo valor que llevan las líneas de log de
+    esa petición. El cliente puede enviar el suyo (1 a 64 caracteres: letras, dígitos, `.`, `_` y `-`); si
+    falta o no es válido, se genera un UUID.
 
     ## Errores
     Todas las respuestas de error (4xx y 5xx) usan el mismo cuerpo `ApiError`, con los miembros de
@@ -46,6 +51,8 @@ tags:
     description: Registro de cursos
   - name: Enrollments
     description: Asignación de cursos a estudiantes
+  - name: Health
+    description: Estado del servicio
 
 paths:
   /api/auth/login:
@@ -54,7 +61,7 @@ paths:
       operationId: login
       summary: Iniciar sesión
       description: |
-        Comprueba usuario y contraseña y devuelve un JWT firmado con HS256. Es la única operación pública.
+        Comprueba usuario y contraseña y devuelve un JWT firmado con HS256. Es una operación pública.
       security: []
       requestBody:
         required: true
@@ -665,6 +672,33 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /actuator/health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Estado del servicio
+      description: |
+        Público. Incluye la conexión a la base de datos, pero solo informa el estado global, sin
+        componentes ni detalles.
+      security: []
+      responses:
+        '200':
+          description: El servicio y su base de datos funcionan.
+          content:
+            application/vnd.spring-boot.actuator.v3+json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: "UP"
+        '503':
+          description: El servicio no puede atender peticiones, por ejemplo sin base de datos.
+          content:
+            application/vnd.spring-boot.actuator.v3+json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: "DOWN"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -768,6 +802,13 @@ components:
             path: "/api/students"
 
   schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN, OUT_OF_SERVICE, UNKNOWN]
     LoginRequest:
       type: object
       required: [usuario, contrasena]

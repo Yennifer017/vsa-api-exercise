@@ -19,18 +19,35 @@ API REST de una unidad académica ficticia para **registrar estudiantes, registr
 
 **No necesita instalar Maven**: el proyecto incluye Maven Wrapper (`mvnw` / `mvnw.cmd`).
 
+## Imagen publicada
+
+| | |
+|---|---|
+| Imagen | [`yennifer017/enrollment-api`](https://hub.docker.com/r/yennifer017/enrollment-api) (Docker Hub) |
+| Etiqueta | `1.0.0` (la misma versión del `pom.xml`) |
+| Contenido | Build multi-stage ([`Dockerfile`](Dockerfile)): JRE 17 y el jar, usuario no root `app` |
+
+```bash
+docker pull yennifer017/enrollment-api:1.0.0
+```
+
+Los pasos para construirla y publicarla están en [docs/GUIA_PUBLICACION.md](docs/GUIA_PUBLICACION.md).
+
 ## Docker Compose (base de datos y backend)
 
 Las credenciales viven en un archivo `.env` que **no se versiona** (está en `.gitignore`). Créelo desde la plantilla y cambie **todos** los valores `cambia-esto...` (los de seguridad se explican en [Seguridad (Fase 4)](#seguridad-fase-4)):
 
 ```bash
-cp .env.example .env        # Windows: copy .env.example .env
-docker compose up -d --build     # PostgreSQL 16 (volumen "pgdata") y backend
+cp .env.example .env             # Windows: copy .env.example .env
+docker compose up -d             # PostgreSQL 16 (volumen "pgdata") y backend desde la imagen publicada
 docker compose ps                # espere a que ambos estén "healthy"
-docker compose logs -f backend   # registro del backend
+curl http://localhost:8080/actuator/health   # {"status":"UP"}
+docker compose logs -f backend   # registro del backend, en JSON
 ```
 
-La API queda en `http://localhost:8080` (cambie `APP_PORT` en `.env` si ese puerto está ocupado). El backend espera a que PostgreSQL esté listo y se conecta por la red interna de Compose a `postgres:5432`; no usa `DB_HOST` ni `DB_PORT` del `.env`, que son para conectarse desde el equipo. Después de cambiar el código, repita `docker compose up -d --build`.
+La API queda en `http://localhost:8080` (cambie `APP_PORT` en `.env` si ese puerto está ocupado). El backend espera a que PostgreSQL esté listo y se conecta por la red interna de Compose a `postgres:5432`; no usa `DB_HOST` ni `DB_PORT` del `.env`, que son para conectarse desde el equipo.
+
+Compose **no compila**: usa la imagen publicada. Para probar cambios del código en contenedores, construya la imagen con `docker build -t yennifer017/enrollment-api:1.0.0 .` y repita `docker compose up -d`; Compose usa la imagen local si existe.
 
 Para levantar **solo la base de datos** y ejecutar el backend con Maven: `docker compose up -d postgres`.
 
@@ -44,6 +61,7 @@ La aplicación lee el mismo `.env` (`spring.config.import: optional:file:.env[.p
 | `DB_USERNAME` | Usuario | `enrollment` |
 | `DB_PASSWORD` | Contraseña | (la suya) |
 | `APP_PORT` | Puerto del equipo para el backend en Docker | `8080` |
+| `SPRING_PROFILES_ACTIVE` | Formato del log en Docker: `json`, o vacío para texto plano | `json` |
 
 > **¿Por qué 5433 y no 5432?** Si en el equipo hay un PostgreSQL instalado de forma nativa (por ejemplo, el servicio `postgresql-x64-NN` en Windows), este ya ocupa el puerto 5432. Docker publica el mismo puerto sin error, pero las conexiones a `localhost:5432` llegan al PostgreSQL local, y la aplicación falla al arrancar (`password authentication failed for user "enrollment"` o `database "enrollment" does not exist`). Por eso la plantilla publica el contenedor en el 5433. Si su puerto 5432 está libre, puede usarlo cambiando `DB_PORT` en `.env`. Para ver qué proceso ocupa un puerto: `netstat -ano | findstr :5432` (Windows) o `lsof -i :5432` (Linux/macOS).
 
@@ -80,6 +98,50 @@ java -jar target/enrollment-api-1.0.0.jar
 ```
 
 > Si `./mvnw` no tiene permiso de ejecución al descomprimir el .zip: `chmod +x mvnw`.
+
+## Diagnóstico: health check y log JSON
+
+### Health check
+
+`GET /actuator/health` es público y solo informa el estado global, incluida la conexión a la base de datos:
+
+| Situación | HTTP | Cuerpo |
+|---|---|---|
+| Todo funciona | 200 | `{"status":"UP"}` |
+| Sin base de datos (responde en unos 3 s) | 503 | `{"status":"DOWN"}` |
+
+Es el único endpoint de Actuator habilitado: los demás responden 401 sin token y 404 con token.
+
+### Log JSON
+
+El perfil `json` escribe una línea JSON por evento. Compose lo activa por defecto; sin el perfil, el log es texto plano. Para activarlo con Maven:
+
+```bash
+SPRING_PROFILES_ACTIVE=json ./mvnw spring-boot:run               # Linux / macOS / Git Bash
+```
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE="json"; .\mvnw.cmd spring-boot:run   # PowerShell
+```
+
+Cada petición deja una línea con su resultado (formateada aquí para leerla):
+
+```json
+{
+  "@timestamp": "2026-12-28T00:36:43.963008296Z",
+  "message": "POST /api/courses -> 201 (1316 ms)",
+  "logger_name": "com.academia.enrollment.shared.web.CorrelationIdFilter",
+  "level": "INFO",
+  "correlationId": "demo-curso",
+  "method": "POST", "path": "/api/courses", "status": 201, "durationMs": 1316
+}
+```
+
+- **Correlación:** `correlationId` está en todas las líneas de una petición y se devuelve en el encabezado `X-Correlation-Id`. El cliente puede enviar el suyo; si no, se genera un UUID. Para ver una sola petición: `docker compose logs --no-log-prefix backend | grep <id>` (PowerShell: `| Select-String <id>`).
+- **Sin datos sensibles:** no se registran cuerpos, encabezados (contraseñas, tokens) ni parámetros de consulta, y los errores de PostgreSQL no incluyen los valores de la fila.
+- Las consultas correctas a `/actuator/health` no se registran, para no llenar el log.
+
+Las respuestas y líneas reales están en [docs/EVIDENCIA_FASE5.md](docs/EVIDENCIA_FASE5.md).
 
 ## Seguridad (Fase 4)
 
@@ -128,7 +190,7 @@ Get-Content .env -Encoding UTF8 | Where-Object { $_ -match '^\s*[^#\s][^=]*=' } 
 | `enrollments:write` | `POST /api/students/{id}/courses` | sí | sí |
 | `enrollments:read` | `GET /api/students/{id}/courses` | sí | sí |
 
-Son públicos solo `POST /api/auth/login` y la documentación (`/openapi.yaml`, `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`).
+Son públicos solo `POST /api/auth/login`, `GET /actuator/health` y la documentación (`/openapi.yaml`, `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`).
 
 ### Obtener un token
 
@@ -191,7 +253,7 @@ enrollment-api/
 ├── mvnw, mvnw.cmd, .mvn/            Maven Wrapper
 ├── pom.xml
 ├── Dockerfile, .dockerignore        Imagen del backend (JRE 17, usuario sin privilegios)
-├── docker-compose.yml               PostgreSQL 16 + volumen persistente y backend
+├── docker-compose.yml               PostgreSQL 16 + volumen persistente y backend (imagen publicada)
 ├── .env.example                     Plantilla de credenciales (.env no se versiona)
 ├── requests.http                    Acceso válido, 401 y 403 (cliente HTTP de IntelliJ)
 ├── docs/
@@ -200,6 +262,8 @@ enrollment-api/
 │   ├── DATA_MODEL.md                Entidades, campos y restricciones
 │   ├── API.md                       Endpoints, reglas, errores y ejemplos
 │   ├── EVIDENCIA_FASE4.md           Respuestas observadas: acceso válido, 401 y 403
+│   ├── EVIDENCIA_FASE5.md           Health check y log JSON observados
+│   ├── GUIA_PUBLICACION.md          Cómo publicar la imagen en Docker Hub
 │   └── DECISIONS.md                 Decisiones, supuestos y campos agregados
 └── src/
     ├── main/java/com/academia/enrollment/
@@ -229,6 +293,8 @@ Cada slice contiene todo lo suyo: `Request`, `Endpoint`, `Response`, `Command`/`
 - [API: endpoints, reglas y errores](docs/API.md)
 - [Decisiones, supuestos y campos agregados](docs/DECISIONS.md)
 - [Evidencia de la Fase 4](docs/EVIDENCIA_FASE4.md)
+- [Evidencia de la Fase 5](docs/EVIDENCIA_FASE5.md)
+- [Guía de publicación de la imagen](docs/GUIA_PUBLICACION.md)
 - [Contrato OpenAPI](docs/openapi.yaml)
 
 ## Pruebas
@@ -242,6 +308,7 @@ Cada slice contiene todo lo suyo: `Request`, `Endpoint`, `Response`, `Command`/`
 | `AssignCourseHandlerTest`, `RegistrationHandlersTest` | Dobles en memoria (sin Spring) | Nada |
 | `SecurityPropertiesTest`, `GlobalExceptionHandlerSecurityTest` | Ninguna | Nada |
 | `SecurityIntegrationTest` (login, 401, 403, rutas públicas) | H2 en modo PostgreSQL | Nada |
+| `ObservabilityIntegrationTest` (health check, log JSON, correlación) | H2 en modo PostgreSQL | Nada |
 | `PostgresEnrollmentApiIntegrationTest` | PostgreSQL 16 real con **Testcontainers** | Docker en ejecución; si no hay Docker la clase se **omite** |
 | `H2EnrollmentApiIntegrationTest` | H2 en modo PostgreSQL (perfil `h2`) | Nada |
 

@@ -41,6 +41,7 @@ class SecurityConfig {
                         // Rutas públicas
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, PUBLIC_DOCS).permitAll()
+                        .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
 
                         // Permiso por operación. Spring MVC atiende HEAD con el método GET: exige lo mismo.
                         .requestMatchers(HttpMethod.POST, "/api/courses")

@@ -179,6 +179,20 @@ La Fase 4 pide Problem Details, pero las fases 1 a 3 ya usaban un `ApiError` pro
 
 Los secretos vienen del entorno o de `.env`, que está en `.gitignore`. La aplicación no arranca si falta alguno, y también rechaza los valores `cambia-esto...` de `.env.example`: son públicos, y cualquiera podría firmar tokens con ellos.
 
+## D-25 · Log JSON con el soporte de Spring Boot
+
+Spring Boot 3.4+ ya escribe log estructurado, así que no se agregó `logstash-logback-encoder` ni un `logback-spring.xml`. El perfil `json` solo cambia el formato; qué se registra es igual en ambos.
+
+- El identificador recibido en `X-Correlation-Id` se acepta solo si tiene de 1 a 64 caracteres seguros. Uno arbitrario podría falsificar líneas en texto plano o meter datos en el log.
+- La URL JDBC usa `logServerErrorDetail=false`: PostgreSQL agrega a sus errores los valores de la fila (`Key (carne)=(...) already exists`), y Hibernate los registra. Se conserva el nombre de la restricción.
+- La ruta sí se registra, con ids internos y códigos de curso. No hay datos personales en las rutas.
+
+## D-26 · Health check mínimo
+
+Solo se expone `/actuator/health`, sin componentes ni detalles; los demás endpoints están deshabilitados (`access.default: none`), no solo ocultos. La causa de un `DOWN` se busca en el log.
+
+`connection-timeout` de Hikari baja de 30 s a 3 s para que el `DOWN` llegue antes del límite de 5 s del health check de Compose. **Costo:** con el pool agotado, una petición también falla a los 3 s en lugar de esperar 30.
+
 ## Fuera de alcance (no se implementó)
 
 - Cancelar o eliminar asignaciones; editar o eliminar estudiantes y cursos.

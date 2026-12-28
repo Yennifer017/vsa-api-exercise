@@ -1,6 +1,6 @@
-# Base de datos y backend para desarrollo local.
+# Base de datos y backend, este último desde la imagen publicada en Docker Hub (no se compila nada).
 # Uso: cp .env.example .env (y cambiar los valores)
-#   docker compose up -d --build      todo en contenedores
+#   docker compose up -d              todo en contenedores
 #   docker compose up -d postgres     solo la base de datos (backend con ./mvnw spring-boot:run)
 services:
   postgres:
@@ -21,12 +21,14 @@ services:
       retries: 10
 
   backend:
-    build: .
+    image: yennifer017/enrollment-api:1.0.0
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      # "json": log estructurado. Vacío: log en texto plano.
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE-json}
       # Dentro de la red de Compose la base de datos es "postgres:5432". DB_HOST y DB_PORT del .env
       # (localhost y el puerto publicado) solo sirven para conectarse desde el equipo.
       DB_HOST: postgres
@@ -42,7 +44,7 @@ services:
     ports:
       - "${APP_PORT:-8080}:8080"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/openapi.yaml"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
       interval: 10s
       timeout: 5s
       retries: 5

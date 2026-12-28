@@ -18,7 +18,7 @@ com.academia.enrollment
 │   ├── domain/        Student, Course, Enrollment, EnrollmentStatus + puertos (interfaces de repositorio)
 │   ├── persistence/   Entidades JPA + adaptadores Jpa*Repository que implementan los puertos
 │   ├── error/         ErrorCode y excepciones de aplicación (sin HTTP)
-│   ├── web/           ApiError, FieldViolation, GlobalExceptionHandler (traducción a HTTP)
+│   ├── web/           ApiError, FieldViolation, GlobalExceptionHandler (traducción a HTTP), CorrelationIdFilter
 │   ├── security/      Cadena de filtros, permisos, JWT, usuarios semilla, 401/403
 │   └── util/          TextNormalizer
 └── config/            Clock
@@ -118,6 +118,12 @@ Solicitud ─▶ BearerTokenAuthenticationFilter ─▶ AuthorizationFilter ─�
 - **Un solo formato de error.** Los filtros actúan antes de Spring MVC, donde `@RestControllerAdvice` no llega. Por eso `ApiErrorSecurityHandlers` delega en el `HandlerExceptionResolver`, y `GlobalExceptionHandler` construye también el 401 y el 403. Además, si en el futuro se usa `@PreAuthorize`, su `AccessDeniedException` ya responde 403 y no 500.
 - **Configuración.** `SecurityProperties` se valida antes de crear los beans, también antes de conectar a la base de datos. Si algo falta, el arranque se detiene con un mensaje que nombra la variable, nunca su valor.
 
+## Observabilidad
+
+- **`CorrelationIdFilter`** va antes que los filtros de seguridad, así que cubre también los 401 y 403. Pone `correlationId` en el MDC, lo devuelve en `X-Correlation-Id` y registra una línea por petición (método, ruta, estado, duración).
+- **Log JSON** con el perfil `json` (`application-json.yml`); en texto plano sin él.
+- **Actuator** expone solo `/actuator/health`. Ver D-25 y D-26 en [DECISIONS.md](DECISIONS.md).
+
 ## Persistencia, transacciones y concurrencia
 
 - **PostgreSQL + JPA (Hibernate).** El esquema lo crea **Flyway** (`db/migration`); Hibernate solo lo valida (`ddl-auto: validate`).
@@ -151,6 +157,7 @@ El contrato es **contract-first**: `docs/openapi.yaml` se escribe a mano, se pub
 | `PostgresEnrollmentApiIntegrationTest` | Suite de integración contra PostgreSQL real (Testcontainers; se omite sin Docker) |
 | `H2EnrollmentApiIntegrationTest` | La misma suite contra H2 en modo PostgreSQL |
 | `SecurityIntegrationTest` | Login, 401 (sin token, firma, expiración, emisor), 403 por permiso, rutas públicas y formato de error |
+| `ObservabilityIntegrationTest` | Health check sin detalles, resto de Actuator cerrado, log JSON con correlación y sin datos sensibles |
 | `SecurityPropertiesTest` | El arranque falla si falta un secreto o es inseguro |
 | `GlobalExceptionHandlerSecurityTest` | Una excepción de seguridad dentro de Spring MVC no termina en 500 |
 | `AbstractEnrollmentApiIntegrationTest` | Pruebas compartidas: HTTP con `MockMvc`, rollback, concurrencia, restricciones, rango de fechas, inyección SQL |
