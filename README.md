@@ -128,12 +128,12 @@ Cada petición deja una línea con su resultado (formateada aquí para leerla):
 
 ```json
 {
-  "@timestamp": "2026-12-28T00:36:43.963008296Z",
-  "message": "POST /api/courses -> 201 (1316 ms)",
+  "@timestamp": "2026-12-30T22:42:43.004983344Z",
+  "message": "POST /api/courses -> 201 (688 ms)",
   "logger_name": "com.academia.enrollment.shared.web.CorrelationIdFilter",
   "level": "INFO",
   "correlationId": "demo-curso",
-  "method": "POST", "path": "/api/courses", "status": 201, "durationMs": 1316
+  "method": "POST", "path": "/api/courses", "status": 201, "durationMs": 688
 }
 ```
 

@@ -1,14 +1,34 @@
 # Evidencia de la Fase 5
 
-Salidas **observadas** el 2026-12-27 (hora local; las marcas de tiempo están en UTC) con el `docker-compose.yml` del repositorio, una base vacía y secretos aleatorios creados solo para esta ejecución. El puerto 28947 es el `APP_PORT` de esa prueba.
+Salidas **observadas** el 2026-12-30 (hora local; las marcas de tiempo están en UTC) con el `docker-compose.yml` del repositorio, una base vacía y un `.env` local con secretos aleatorios. Los puertos 18080 y 15433 son el `APP_PORT` y el `DB_PORT` de esa prueba.
 
-La imagen `yennifer017/enrollment-api:1.0.0` era la construida localmente con el `Dockerfile`, antes de subirla a Docker Hub.
+La imagen se **descargó de Docker Hub**: antes de arrancar se borró la copia local.
+
+## Imagen publicada
+
+[`yennifer017/enrollment-api:1.0.0`](https://hub.docker.com/r/yennifer017/enrollment-api/tags), pública, `linux/amd64`.
+
+```bash
+docker image rm yennifer017/enrollment-api:1.0.0
+docker compose pull backend
+docker image inspect yennifer017/enrollment-api:1.0.0 --format '{{index .RepoDigests 0}}'
+```
+
+```text
+Image yennifer017/enrollment-api:1.0.0 Pulled
+yennifer017/enrollment-api@sha256:34f1f289d4ec68eda1035555edf45338b20b5b08a7cc95225dab422072d04dd0
+```
+
+El digest coincide con el que informa Docker Hub para la etiqueta `1.0.0`.
 
 ## Contenedores
 
+`docker compose up -d` y `docker compose ps` (columnas resumidas):
+
 ```text
-backend yennifer017/enrollment-api:1.0.0 (healthy)
-postgres postgres:16-alpine (healthy)
+SERVICE    IMAGE                              STATUS                    PORTS
+backend    yennifer017/enrollment-api:1.0.0   Up 27 seconds (healthy)   0.0.0.0:18080->8080/tcp
+postgres   postgres:16-alpine                 Up 39 seconds (healthy)   0.0.0.0:15433->5432/tcp
 ```
 
 El proceso no corre como root (`docker compose exec backend id`):
@@ -20,12 +40,12 @@ uid=100(app) gid=101(app) groups=101(app)
 ## Health check
 
 ```bash
-curl -i http://localhost:28947/actuator/health
+curl -i http://localhost:18080/actuator/health
 ```
 
 ```http
 HTTP/1.1 200 
-X-Correlation-Id: fc200008-0158-452b-aa8d-fe6f0e9cf55e
+X-Correlation-Id: acd78ba6-dd8f-43dc-b741-909d4a5e3a10
 X-Content-Type-Options: nosniff
 X-XSS-Protection: 0
 Cache-Control: no-cache, no-store, max-age=0, must-revalidate
@@ -34,16 +54,16 @@ Expires: 0
 X-Frame-Options: DENY
 Content-Type: application/vnd.spring-boot.actuator.v3+json
 Transfer-Encoding: chunked
-Date: Mon, 28 Dec 2026 00:36:38 GMT
+Date: Wed, 30 Dec 2026 22:42:40 GMT
 
 {"status":"UP"}
 ```
 
-Con PostgreSQL detenido (`docker compose stop postgres`), en 3,08 s:
+Con PostgreSQL detenido (`docker compose stop postgres`), en 3,09 s:
 
 ```http
 HTTP/1.1 503 
-X-Correlation-Id: 5101613d-7240-4d69-8851-0122347a821b
+X-Correlation-Id: c05b15d5-2a46-4738-8854-c13e0b6f0fc9
 X-Content-Type-Options: nosniff
 X-XSS-Protection: 0
 Cache-Control: no-cache, no-store, max-age=0, must-revalidate
@@ -52,11 +72,13 @@ Expires: 0
 X-Frame-Options: DENY
 Content-Type: application/vnd.spring-boot.actuator.v3+json
 Transfer-Encoding: chunked
-Date: Mon, 28 Dec 2026 00:36:52 GMT
+Date: Wed, 30 Dec 2026 22:42:49 GMT
 Connection: close
 
 {"status":"DOWN"}
 ```
+
+Al volver a iniciar PostgreSQL, el health check regresó a `{"status":"UP"}` sin reiniciar el backend (pocos segundos después de que la base estuviera lista).
 
 Resto de Actuator:
 
@@ -71,19 +93,19 @@ Resto de Actuator:
 Login, alta de curso y alta de estudiante, cada uno con su `X-Correlation-Id`:
 
 ```json
-{"@timestamp":"2026-12-28T00:36:41.57478257Z","@version":"1","message":"POST /api/auth/login -> 200 (1575 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-3","level":"INFO","level_value":20000,"correlationId":"demo-login","method":"POST","path":"/api/auth/login","status":200,"durationMs":1575}
-{"@timestamp":"2026-12-28T00:36:43.963008296Z","@version":"1","message":"POST /api/courses -> 201 (1316 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-9","level":"INFO","level_value":20000,"correlationId":"demo-curso","method":"POST","path":"/api/courses","status":201,"durationMs":1316}
-{"@timestamp":"2026-12-28T00:36:44.312252686Z","@version":"1","message":"POST /api/students -> 201 (148 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-1","level":"INFO","level_value":20000,"correlationId":"demo-alta","method":"POST","path":"/api/students","status":201,"durationMs":148}
+{"@timestamp":"2026-12-30T22:42:42.140104777Z","@version":"1","message":"POST /api/auth/login -> 200 (708 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-5","level":"INFO","level_value":20000,"correlationId":"demo-login","method":"POST","path":"/api/auth/login","status":200,"durationMs":708}
+{"@timestamp":"2026-12-30T22:42:43.004983344Z","@version":"1","message":"POST /api/courses -> 201 (688 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-7","level":"INFO","level_value":20000,"correlationId":"demo-curso","method":"POST","path":"/api/courses","status":201,"durationMs":688}
+{"@timestamp":"2026-12-30T22:42:43.251195107Z","@version":"1","message":"POST /api/students -> 201 (148 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-9","level":"INFO","level_value":20000,"correlationId":"demo-alta","method":"POST","path":"/api/students","status":201,"durationMs":148}
 ```
 
-Una sola petición con un error de base de datos: el mismo `correlationId` une el error con su respuesta 409. PostgreSQL informa la restricción, pero no los valores.
+Una sola petición con un error de base de datos (altas simultáneas del mismo estudiante): el mismo `correlationId` une el error con su respuesta 409. PostgreSQL informa la restricción, pero no los valores.
 
 ```json
-{"@timestamp":"2026-12-28T00:36:46.325026283Z","@version":"1","message":"SQL Error: 0, SQLState: 23505","logger_name":"org.hibernate.engine.jdbc.spi.SqlExceptionHelper","thread_name":"http-nio-8080-exec-3","level":"WARN","level_value":30000,"correlationId":"demo-conflicto"}
-{"@timestamp":"2026-12-28T00:36:46.326450193Z","@version":"1","message":"ERROR: duplicate key value violates unique constraint \"uq_enrollment_student_course\"","logger_name":"org.hibernate.engine.jdbc.spi.SqlExceptionHelper","thread_name":"http-nio-8080-exec-3","level":"ERROR","level_value":40000,"correlationId":"demo-conflicto"}
-{"@timestamp":"2026-12-28T00:36:46.366405152Z","@version":"1","message":"POST /api/students/1/courses -> 409 (420 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-3","level":"INFO","level_value":20000,"correlationId":"demo-conflicto","method":"POST","path":"/api/students/1/courses","status":409,"durationMs":420}
+{"@timestamp":"2026-12-30T22:43:14.101784722Z","@version":"1","message":"SQL Error: 0, SQLState: 23505","logger_name":"org.hibernate.engine.jdbc.spi.SqlExceptionHelper","thread_name":"http-nio-8080-exec-6","level":"WARN","level_value":30000,"correlationId":"demo-conc-2"}
+{"@timestamp":"2026-12-30T22:43:14.116758822Z","@version":"1","message":"ERROR: duplicate key value violates unique constraint \"uq_student_carne\"","logger_name":"org.hibernate.engine.jdbc.spi.SqlExceptionHelper","thread_name":"http-nio-8080-exec-6","level":"ERROR","level_value":40000,"correlationId":"demo-conc-2"}
+{"@timestamp":"2026-12-30T22:43:14.254561425Z","@version":"1","message":"POST /api/students -> 409 (256 ms)","logger_name":"com.academia.enrollment.shared.web.CorrelationIdFilter","thread_name":"http-nio-8080-exec-6","level":"INFO","level_value":20000,"correlationId":"demo-conc-2","method":"POST","path":"/api/students","status":409,"durationMs":256}
 ```
 
 ## Sin datos sensibles
 
-Las 61 líneas del backend son JSON válido. Se buscaron en ellas el token emitido, las contraseñas de `admin`, `asistente` y la base de datos, `JWT_SECRET`, y el carné, nombre y correo del estudiante registrado: **ninguno aparece**. `ObservabilityIntegrationTest` comprueba lo mismo con la contraseña de `admin`, el token y los datos del estudiante.
+Las 70 líneas del backend son JSON válido. Se buscaron en ellas un token emitido, las contraseñas de `admin`, `asistente` y la base de datos, `JWT_SECRET`, y el carné, nombre, apellido y correo de los estudiantes registrados: **ninguno aparece**. `ObservabilityIntegrationTest` comprueba lo mismo con la contraseña de `admin`, el token y los datos del estudiante.
